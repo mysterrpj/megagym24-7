@@ -10,6 +10,8 @@
     "emulators:seed": "node scripts/seed-emulator.mjs",
     "test:reservations": "npm --prefix functions run build && node --test --test-isolation=none functions/tests/classReservations.test.js",
     "test:reminders": "npm --prefix functions run test:reminders",
+    "test:receipts": "npm --prefix functions run build && node --test functions/tests/paymentReceipt.test.js functions/tests/historicalMembershipReceipt.test.js functions/tests/indexPaymentReceipt.test.js functions/tests/backendPaymentReceipt.test.js functions/tests/botPaymentReceipt.test.js functions/tests/sendPaymentReceiptMessage.test.js scripts/test-cash-payment.cjs",
+    "test:receipts:mobile": "node scripts/test-payment-receipts-mobile.cjs",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview"

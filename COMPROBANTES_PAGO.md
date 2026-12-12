@@ -1,5 +1,7 @@
 # 📄 Sistema de Comprobantes de Pago por WhatsApp
 
+> **Formato actual e históricos:** consultar [Comprobantes históricos](<COMPROBANTES_HISTORICOS.md>). El diseño de imagen y separadores descrito abajo es documentación anterior; los comprobantes actuales se envían como texto con campos por línea e instantáneas por movimiento.
+
 ## ✅ FUNCIONALIDAD AGREGADA
 
 Ahora cuando un cliente paga por WhatsApp, **automáticamente recibe un comprobante de pago** con todos los detalles.

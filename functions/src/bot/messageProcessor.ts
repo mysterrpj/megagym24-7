@@ -1,4 +1,6 @@
 import { deriveMembershipLifecycleStatus, diffDateOnlyDays } from '../reminderPolicy';
+import { historicalPaymentReceipt, latestPaymentVoucher } from '../utils/backendPaymentReceipt';
+import { formatPaymentReceipt } from '../utils/paymentReceipt';
 
 // Busca un miembro probando múltiples formatos de teléfono
 async function findMember(db: any, phone: string) {
@@ -284,40 +286,6 @@ function mentionsDebtPaymentIntent(text: string) {
     const wantsToPayDebt = mentionsPaymentIntent(text) || ['pagar', 'cancelar', 'regularizar', 'abonar', 'link']
         .some((token) => normalized.includes(token));
     return mentionsDebt && wantsToPayDebt;
-}
-
-function getPaymentDateString(payment: any) {
-    const rawDate = payment?.date || payment?.createdAt;
-    if (!rawDate) return '';
-    const date = rawDate?.toDate ? rawDate.toDate() : new Date(rawDate);
-    if (isNaN(date.getTime())) return String(rawDate).slice(0, 10);
-    return date.toLocaleDateString('es-PE', {
-        timeZone: 'America/Lima',
-        day: '2-digit',
-        month: '2-digit',
-        year: 'numeric'
-    });
-}
-
-function getPaymentTimeString(payment: any) {
-    const rawDate = payment?.date || payment?.createdAt;
-    if (!rawDate) return '';
-    const date = rawDate?.toDate ? rawDate.toDate() : new Date(rawDate);
-    if (isNaN(date.getTime())) return '';
-    return date.toLocaleTimeString('es-PE', {
-        timeZone: 'America/Lima',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false
-    });
-}
-
-function getPaymentLabel(payment: any, hasFutureAdvanceInGroup: boolean) {
-    if (payment?.type === 'future_renewal_advance') return 'Adelanto renovacion futura';
-    if (payment?.type === 'renewal_payment') return 'Pago de renovacion';
-    if (payment?.type === 'debt_payment') return 'Pago de deuda';
-    if (hasFutureAdvanceInGroup) return 'Pago de deuda';
-    return 'Pago registrado';
 }
 
 function mentionsDeferredRenewalIntent(text: string) {
@@ -923,7 +891,7 @@ export async function executeTool(name: string, args: any) {
                 const member = snap.docs[0].data();
 
                 const allPayments = Array.isArray(member.payments) ? member.payments : [];
-                const payments = allPayments.filter((payment: any) => Number(payment?.amount) > 0);
+                const payments = allPayments.filter((payment: any) => Number(payment?.receiptSnapshot?.amount ?? payment?.amount) > 0);
                 const debt = Math.max(0, Number(member.debt) || 0);
                 if (payments.length === 0) {
                     return {
@@ -932,71 +900,9 @@ export async function executeTool(name: string, args: any) {
                             : "Aun no tienes voucher de pago porque todavia no se registro ningun pago."
                     };
                 }
-                const lastPayment = payments[payments.length - 1];
-                const lastPaymentDate = getPaymentDateString(lastPayment);
-                const recentPayments = payments.filter((payment: any) => getPaymentDateString(payment) === lastPaymentDate);
-                const hasFutureAdvanceInGroup = recentPayments.some((payment: any) => payment?.type === 'future_renewal_advance');
-                const totalReceived = recentPayments.reduce((sum: number, payment: any) => sum + (Number(payment.amount) || 0), 0);
-                const futureDebt = Math.max(0, Number(member.futureDebt) || 0);
+                const voucher = latestPaymentVoucher(payments, member.name || 'Cliente', member.membershipHistory);
+                return { success: true, voucher };
 
-                // Resolver fecha de inicio
-                let startDateStr = member.startDate || '';
-                if (!startDateStr && member.createdAt) {
-                    const d = member.createdAt.toDate ? member.createdAt.toDate() : new Date(member.createdAt);
-                    startDateStr = d.toISOString().split('T')[0];
-                }
-
-                // Resolver fecha de fin
-                let endDateStr = member.endDate || '';
-                if (!endDateStr && member.expirationDate) {
-                    const d = member.expirationDate.toDate ? member.expirationDate.toDate() : new Date(member.expirationDate);
-                    endDateStr = d.toISOString().split('T')[0];
-                }
-
-                const lines = [
-                    `━━━━━━━━━━━━━━━━━━━━━`,
-                    `🏋️ *MEGAGYM* 🏋️`,
-                    `   COMPROBANTE DE PAGO`,
-                    `━━━━━━━━━━━━━━━━━━━━━`,
-                    `👤 Cliente: ${(member.name || 'Cliente').toUpperCase()}`,
-                    `📅 Fecha: ${lastPaymentDate || 'N/A'}${getPaymentTimeString(lastPayment) ? ` ${getPaymentTimeString(lastPayment)}` : ''}`,
-                ];
-
-                recentPayments.forEach((payment: any) => {
-                    const label = getPaymentLabel(payment, hasFutureAdvanceInGroup);
-                    const amount = Number(payment.amount) || 0;
-                    const method = payment.method || (payment.orderId || payment.chargeId ? 'Culqi' : 'Efectivo');
-                    lines.push(`💰 ${label}: S/ ${amount.toFixed(2)} (${method})`);
-                });
-
-                lines.push(`✅ Total recibido: S/ ${totalReceived.toFixed(2)}`);
-                lines.push(`📋 Plan: ${member.plan || 'N/A'}`);
-                lines.push(`📅 Inicio: ${startDateStr || 'N/A'}`);
-                lines.push(`📅 Vigencia hasta: ${endDateStr || 'N/A'}`);
-                lines.push(`✅ Deuda actual: S/ ${debt.toFixed(2)}`);
-
-                if (debt > 0) {
-                    lines.push(`⚠️ Saldo pendiente: S/ ${debt.toFixed(2)}`);
-                }
-                if (futureDebt > 0) {
-                    const futurePlanPrice = Number(member.futureDebtPlanPrice || 0);
-                    const futureAdvancePaid = futurePlanPrice > 0 ? Math.max(0, futurePlanPrice - futureDebt) : 0;
-                    const futureDateRaw = String(member.futureDebtStartDate || startDateStr || '');
-                    const futureDateLabel = futureDateRaw.includes('-') ? futureDateRaw.split('-').reverse().slice(0, 2).join('/') : (futureDateRaw || 'N/A');
-                    const futureLine = futureAdvancePaid > 0
-                        ? '🕒 A cuenta S/ ' + futureAdvancePaid.toFixed(2) + ' · Falta S/ ' + futureDebt.toFixed(2) + ' (desde ' + futureDateLabel + ')'
-                        : '🕒 Falta S/ ' + futureDebt.toFixed(2) + ' (desde ' + futureDateLabel + ')';
-                    lines.push(futureLine);
-                }
-                if (member.culqiOrderId || lastPayment?.orderId) {
-                    const orderId = (member.culqiOrderId || lastPayment?.orderId).toString().slice(-10).toUpperCase();
-                    lines.push(`🔖 Orden: ${orderId}`);
-                }
-
-                lines.push(`━━━━━━━━━━━━━━━━━━━━━`);
-                lines.push(`¡Gracias por entrenar con nosotros! 💪`);
-
-                return { success: true, voucher: lines.join('\n') };
             } catch (e: any) {
                 return { error: e.message };
             }
@@ -1022,15 +928,12 @@ export async function executeTool(name: string, args: any) {
                 if (!snap) return { found: false, message: 'No se encontró al miembro.' };
                 const member = snap.docs[0].data();
                 const payments = (Array.isArray(member.payments) ? member.payments : [])
-                    .filter((payment: any) => Number(payment?.amount) > 0);
+                    .filter((payment: any) => Number(payment?.receiptSnapshot?.amount ?? payment?.amount) > 0);
                 if (payments.length === 0) return { found: false, message: 'No hay pagos registrados.' };
-                const total = payments.reduce((sum: number, p: any) => sum + (Number(p.amount) || 0), 0);
-                const list = payments.map((p: any, i: number) => {
-                    const date = p.date || p.createdAt || 'N/A';
-                    const amount = Number(p.amount) || 0;
-                    const method = p.method || 'N/A';
-                    return `${i + 1}. ${date} — S/ ${amount.toFixed(2)} (${method})`;
-                });
+                const total = payments.reduce((sum: number, p: any) => sum + Math.round((Number(p.receiptSnapshot?.amount ?? p.amount) || 0) * 100), 0) / 100;
+                const list = payments.map((p: any, i: number) => formatPaymentReceipt(
+                    historicalPaymentReceipt(p, member.name || 'Cliente', String(p.paymentId || p.id || p.chargeId || p.orderId || `pago-${i + 1}`), member.membershipHistory)
+                ));
                 return { found: true, payments: list, total: total.toFixed(2), count: payments.length };
             } catch (e: any) {
                 return { error: e.message };
@@ -1741,6 +1644,8 @@ export async function processMessage(db: any, phone: string, messageText: string
                 }
             } else if (toolCall.function.name === 'send_payment_voucher' && functionResult?.voucher) {
                 directToolReply = functionResult.voucher;
+            } else if (toolCall.function.name === 'get_payment_history' && functionResult?.found) {
+                directToolReply = functionResult.payments.join('\n\n');
             } else if (toolCall.function.name === 'get_student_routine' && functionResult?.found) {
                 const routines = Array.isArray(functionResult.routines)
                     ? functionResult.routines.filter((routine: any) => routine?.url)

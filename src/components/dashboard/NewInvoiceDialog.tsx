@@ -4,8 +4,9 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { collection, addDoc, serverTimestamp, query, orderBy, getDocs } from 'firebase/firestore';
+import { collection, doc, setDoc, serverTimestamp, query, orderBy, getDocs } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { receiptDate, type ReceiptSnapshot } from '../../../functions/src/utils/paymentReceipt';
 
 interface NewInvoiceDialogProps {
     onClose: () => void;
@@ -31,7 +32,7 @@ export function NewInvoiceDialog({ onClose, onSuccess }: NewInvoiceDialogProps) 
     const [concept, setConcept] = useState('');
     const [amount, setAmount] = useState('');
     const [method, setMethod] = useState('Efectivo');
-    const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+    const [date, setDate] = useState(() => receiptDate(new Date().toISOString()).split('/').reverse().join('-'));
 
     // Fetch members for dropdown
     useEffect(() => {
@@ -62,20 +63,42 @@ export function NewInvoiceDialog({ onClose, onSuccess }: NewInvoiceDialogProps) 
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (loading) return;
+        const parsedAmount = Number(amount);
+        const paymentDate = new Date(`${date}T00:00:00-05:00`);
+        if (!Number.isFinite(parsedAmount) || parsedAmount <= 0 || Number.isNaN(paymentDate.getTime())) {
+            alert('Ingresa un monto positivo y una fecha válida.');
+            return;
+        }
         setLoading(true);
 
         try {
-            const memberName = members.find(m => m.id === selectedMemberId)?.name || 'Cliente Casual';
+            const selectedMember = members.find(m => m.id === selectedMemberId);
+            const memberName = selectedMember?.name || 'Cliente Casual';
+            const paymentRef = doc(collection(db, 'payments'));
+            const receiptSnapshot: ReceiptSnapshot = {
+                version: 1,
+                reference: `${type === 'Factura' ? 'FAC' : 'BOL'}-${paymentRef.id.substring(0, 6).toUpperCase()}`,
+                memberName,
+                date, // A selected calendar date is not an instant in the browser's timezone.
+                amount: parsedAmount,
+                method,
+                kind: 'other',
+                concept
+            };
 
-            await addDoc(collection(db, 'payments'), {
+            await setDoc(paymentRef, {
+                paymentId: paymentRef.id,
+                receiptSnapshot,
                 invoiceType: type, // Boleta | Factura
                 ruc: type === 'Factura' ? ruc : null,
                 razonSocial: type === 'Factura' ? razonSocial : null,
                 concept,
-                amount: parseFloat(amount),
+                amount: parsedAmount,
                 method,
-                date: new Date(date), // Store as Date object
-                memberId: selectedMemberId || null,
+                date: paymentDate,
+                dateOnly: date,
+                memberId: selectedMember?.id || null,
                 memberName: memberName,
                 createdAt: serverTimestamp(),
                 status: 'completed' // Manual payments are completed by definition

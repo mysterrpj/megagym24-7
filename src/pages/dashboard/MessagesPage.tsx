@@ -260,12 +260,12 @@ export function MessagesPage() {
                                             )}
                                         >
                                             <div className={cn(
-                                                "max-w-[70%] rounded-2xl p-3 px-4 text-sm leading-relaxed",
+                                                "min-w-0 max-w-[92%] sm:max-w-[80%] rounded-2xl p-3 px-4 text-sm leading-relaxed",
                                                 msg.direction === 'outbound'
                                                     ? "bg-green-600 text-white rounded-tr-sm"
                                                     : "bg-neutral-800 text-white rounded-tl-sm"
                                             )}>
-                                                <p>{msg.content}</p>
+                                                <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{msg.content}</p>
                                                 <span className="text-[10px] opacity-70 block text-right mt-1">
                                                     {formatMessageTime(msg.timestamp)}
                                                 </span>

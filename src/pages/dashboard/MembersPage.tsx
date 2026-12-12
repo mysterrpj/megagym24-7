@@ -6,7 +6,8 @@ import { Search, UserPlus, Mail, Phone, MoreHorizontal, ChevronLeft, ChevronRigh
 import { cn } from '@/lib/utils';
 import { httpsCallable } from 'firebase/functions';
 import { functions, db } from '@/lib/firebase';
-import { collection, onSnapshot, query, orderBy, where, addDoc, updateDoc, doc, deleteDoc, getDoc, getDocs, serverTimestamp, arrayUnion, writeBatch } from 'firebase/firestore';
+import { collection, onSnapshot, query, orderBy, where, updateDoc, doc, deleteDoc, getDoc, getDocs, serverTimestamp, arrayUnion, writeBatch } from 'firebase/firestore';
+import { formatPaymentReceipt, type ReceiptSnapshot } from '../../../functions/src/utils/paymentReceipt';
 
 // Type definitions
 interface Member {
@@ -37,6 +38,12 @@ interface Member {
 }
 
 interface MembershipPaymentRecord {
+    paymentGroupId?: string;
+    paymentId?: string;
+    membershipPeriodId?: string;
+    orderId?: string;
+    chargeId?: string;
+    receiptSnapshot?: ReceiptSnapshot;
     amount: number;
     method: string;
     date: string;
@@ -57,6 +64,7 @@ interface MembershipPeriod {
 }
 
 interface RegistrationVoucher {
+    receiptSnapshot: ReceiptSnapshot;
     memberName: string;
     phone: string;
     plan: string;
@@ -150,29 +158,7 @@ function WhatsAppIcon({ className = '' }: { className?: string }) {
     );
 }
 
-const formatRegistrationVoucher = (voucher: RegistrationVoucher) => {
-    const date = voucher.date.toLocaleDateString('es-PE', { day: '2-digit', month: 'short', year: 'numeric' });
-    return [
-        '--------------------',
-        'MEGAGYM',
-        'COMPROBANTE DE PAGO',
-        '--------------------',
-        `Cliente: ${voucher.memberName}`,
-        `Comprobante: ${voucher.invoice}`,
-        `Fecha: ${date}`,
-        `Concepto: ${voucher.plan}`,
-        `Método: ${voucher.method}`,
-        `Monto pagado: S/ ${voucher.amount.toFixed(2)}`,
-        ...(voucher.debt > 0 ? [`Saldo pendiente: S/ ${voucher.debt.toFixed(2)}`] : []),
-        '--------------------',
-        'Gracias por entrenar con nosotros.',
-        '',
-        '🤖 *Asistente oficial de MegaGym*',
-        'Para consultar tu membresía, pagos, voucher o rutina, escribe a nuestro bot:',
-        '+51 907 935 299',
-        'https://wa.me/51907935299?text=Hola%20MegaGym'
-    ].join('\n');
-};
+const formatRegistrationVoucher = (voucher: RegistrationVoucher) => formatPaymentReceipt(voucher.receiptSnapshot);
 
 const findDuplicateIdentity = <T extends { id: string; dni?: string; phone?: string }>(
     records: T[],
@@ -205,7 +191,13 @@ const normalizeMembershipHistory = (history: any): MembershipPeriod[] => {
             amount: Number(payment.amount) || 0,
             method: String(payment.method || 'Efectivo'),
             date: String(payment.date || ''),
-            type: String(payment.type || 'payment')
+            type: String(payment.type || 'payment'),
+            ...(payment.paymentId ? { paymentId: payment.paymentId } : {}),
+            ...(payment.membershipPeriodId ? { membershipPeriodId: payment.membershipPeriodId } : {}),
+            ...(payment.orderId ? { orderId: payment.orderId } : {}),
+            ...(payment.chargeId ? { chargeId: payment.chargeId } : {}),
+            ...(payment.paymentGroupId ? { paymentGroupId: payment.paymentGroupId } : {}),
+            ...(payment.receiptSnapshot ? { receiptSnapshot: payment.receiptSnapshot } : {})
         })) : [],
         createdAt: String(item.createdAt || item.startDate || '')
     })) : [];
@@ -1002,11 +994,12 @@ function CashPaymentModal({
 }: {
     member: Member;
     onClose: () => void;
-    onSubmit: (amount: number, method: string, renewalData?: { plan: string; planPrice: number; startDate: Date }) => Promise<void>;
+    onSubmit: (amount: number, method: string, renewalData?: { plan: string; planPrice: number; startDate: Date }, combined?: boolean) => Promise<void>;
     startWithRenewal?: boolean;
 }) {
     const needsRenewal = member.status === 'overdue' || member.status === 'inactive';
-    const debt = Math.max(0, Number(member.debt) || 0);
+    const debt = getMemberFinancials(member).currentDebt;
+    const [combined, setCombined] = useState(false);
     const [amount, setAmount] = useState(debt > 0 ? debt.toString() : '');
     const [method, setMethod] = useState('efectivo');
     const [loading, setLoading] = useState(false);
@@ -1023,14 +1016,18 @@ function CashPaymentModal({
     const parsedAmount = parseFloat(amount);
     const normalizedAmount = isNaN(parsedAmount) ? 0 : parsedAmount;
     const isZeroRenewal = isRenewing && normalizedAmount === 0;
-    const exceedsDebt = debt > 0 && !isRenewing && !isNaN(parsedAmount) && parsedAmount > debt;
+    const exceedsDebt = !isRenewing && normalizedAmount > debt;
+    const planPrice = getPlanPrice(selectedPlan, member.planPrice || 70);
+    const combinesDebt = isRenewing && combined && debt > 0;
+    const newPlanAmount = Math.round((normalizedAmount - (combinesDebt ? debt : 0)) * 100) / 100;
+    const invalidRenewal = isRenewing && ((debt > 0 && !combined) || newPlanAmount < 0 || newPlanAmount > planPrice || (combinesDebt && newPlanAmount <= 0));
 
     // Auto-update amount when plan changes (only on renewal)
     useEffect(() => {
         if (!isRenewing) return;
         const planOption = getPlanOption(selectedPlan);
-        if (planOption) setAmount(planOption.price.toString());
-    }, [selectedPlan, isRenewing]);
+        if (planOption) setAmount((planOption.price + (combined ? debt : 0)).toString());
+    }, [selectedPlan, isRenewing, combined, debt]);
 
     const previousRenewalStartDate = (() => {
         if (!member.expirationDateObj) return null;
@@ -1060,7 +1057,7 @@ function CashPaymentModal({
         e.preventDefault();
         if (submittingRef.current) return;
         const parsed = parseFloat(amount);
-        if (isNaN(parsed) || parsed < 0) return;
+        if (!Number.isFinite(parsed) || parsed < 0 || invalidRenewal) return;
         if (!isRenewing && parsed <= 0) return;
         if (debt > 0 && !isRenewing && parsed > debt) return;
         submittingRef.current = true;
@@ -1075,10 +1072,10 @@ function CashPaymentModal({
             };
         }
         try {
-            await onSubmit(parsed, method, renewalData);
+            await onSubmit(parsed, method, renewalData, combinesDebt);
         } catch (error) {
             console.error("Error registering cash payment:", error);
-            alert("No se pudo registrar el pago. Intenta nuevamente.");
+            alert(error instanceof Error ? error.message : 'No se pudo registrar el pago. Intenta nuevamente.');
         } finally {
             submittingRef.current = false;
             setLoading(false);
@@ -1159,13 +1156,28 @@ function CashPaymentModal({
                 )}
 
                 <form onSubmit={handleSubmit} className="space-y-4">
+                    {isRenewing && debt > 0 && (
+                        <div className="space-y-2 rounded-lg border border-amber-500/30 p-3 text-sm text-amber-200">
+                            <label className="flex items-start gap-2">
+                                <input type="checkbox" checked={combined} onChange={e => setCombined(e.target.checked)} className="mt-1 accent-green-500" />
+                                Este importe también cancela deuda anterior
+                            </label>
+                            {!combined && <p>Debes cancelar la deuda anterior antes de renovar, o incluir su cancelación explícitamente.</p>}
+                            {combined && <div>
+                                <p>Total recibido: S/ {normalizedAmount.toFixed(2)}</p>
+                                <p>Deuda anterior: S/ {debt.toFixed(2)}</p>
+                                <p>Abono al nuevo plan: S/ {Math.max(0, newPlanAmount).toFixed(2)}</p>
+                                <p>Saldo del nuevo plan: S/ {Math.max(0, planPrice - newPlanAmount).toFixed(2)}</p>
+                            </div>}
+                        </div>
+                    )}
                     <div>
-                        <label className="text-gray-400 text-sm block mb-1">Monto (S/)</label>
+                        <label className="text-gray-400 text-sm block mb-1">{combinesDebt ? 'Total entregado (S/)' : 'Monto (S/)'}</label>
                         <Input
                             type="number"
                             step="0.01"
                             min="0"
-                            max={debt > 0 && !isRenewing ? debt : undefined}
+                            max={isRenewing ? planPrice + (combinesDebt ? debt : 0) : debt}
                             value={amount}
                             onChange={e => setAmount(e.target.value)}
                             className={cn(
@@ -1175,9 +1187,9 @@ function CashPaymentModal({
                             placeholder="0.00"
                             required
                         />
-                        {exceedsDebt && (
+                        {(exceedsDebt || invalidRenewal) && (
                             <p className="text-red-400 text-xs mt-1">
-                                Para pagar solo la deuda, el monto máximo es S/ {debt.toFixed(2)}. Si deseas cobrar más, marca Renovar membresía.
+                                {isRenewing ? 'Incluye explícitamente la deuda y asigna al nuevo plan un importe mayor que cero, sin superar su precio.' : `El pago no puede superar la deuda de S/ ${debt.toFixed(2)}.`}
                             </p>
                         )}
                     </div>
@@ -1193,7 +1205,7 @@ function CashPaymentModal({
                             <option value="yape">Yape / Plin</option>
                         </select>
                     </div>
-                    <Button type="submit" disabled={loading || exceedsDebt} className="w-full bg-green-600 hover:bg-green-700">
+                    <Button type="submit" disabled={loading || exceedsDebt || invalidRenewal} className="w-full bg-green-600 hover:bg-green-700">
                         {loading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Banknote className="w-4 h-4 mr-2" />}
                         {isZeroRenewal ? 'Registrar renovación con deuda' : 'Registrar Pago'}
                     </Button>
@@ -1923,11 +1935,25 @@ export function MembersPage() {
         setShowCashPaymentModal(true);
     };
 
-    const handleCashPayment = async (amount: number, method: string, renewalData?: { plan: string; planPrice: number; startDate: Date }) => {
+    const handleCashPayment = async (amount: number, method: string, renewalData?: { plan: string; planPrice: number; startDate: Date }, combined = false) => {
         if (!selectedMember) return;
         const memberRef = doc(db, 'members', selectedMember.id);
         const memberSnap = await getDoc(memberRef);
-        const currentMemberData = memberSnap.exists() ? memberSnap.data() : {};
+        if (!memberSnap.exists()) throw new Error('El miembro ya no existe.');
+        const currentMemberData = memberSnap.data();
+        if (!Number.isFinite(amount) || amount < 0 || Math.abs(Math.round(amount * 100) - amount * 100) > 1e-6) {
+            throw new Error('El importe debe ser válido y tener como máximo dos decimales.');
+        }
+        const roundMoney = (value: number) => Math.round(value * 100) / 100;
+        const outstandingDebt = roundMoney(Math.max(0, Number(currentMemberData.debt) || 0,
+            (Number(currentMemberData.planPrice) || 0) - (Number(currentMemberData.amountPaid) || 0)));
+        const freshMember: Member = {
+            ...selectedMember,
+            ...currentMemberData,
+            id: selectedMember.id,
+            membershipStartDateInput: String(currentMemberData.startDate || ''),
+            expirationDateObj: currentMemberData.expirationDate?.toDate?.()
+        };
         const currentHistory = normalizeMembershipHistory(currentMemberData.membershipHistory);
         const today = new Date();
 
@@ -1937,9 +1963,39 @@ export function MembersPage() {
             yape: 'Yape / Plin'
         };
 
+        const paymentRef = amount > 0 ? doc(collection(db, 'payments')) : null;
+        const debtAmount = renewalData && combined ? outstandingDebt : 0;
+        const membershipAmount = roundMoney(amount - debtAmount);
+        const debtPaymentRef = debtAmount > 0 ? doc(collection(db, 'payments')) : null;
+        const paymentGroupId = debtPaymentRef && paymentRef ? paymentRef.id : undefined;
+        let debtPaymentRecord: MembershipPaymentRecord | undefined;
+        const receiptSnapshot: ReceiptSnapshot = {
+            version: 1,
+            reference: paymentRef ? `BOL-${paymentRef.id.substring(0, 6).toUpperCase()}` : '',
+            memberName: String(currentMemberData.name || selectedMember.name),
+            date: today.toISOString(),
+            amount,
+            method: methodMap[method] || method,
+            kind: renewalData ? 'membership' : 'debt',
+            concept: renewalData?.plan || 'Pago de deuda',
+            ...(paymentGroupId ? { paymentGroupId } : {})
+        };
         let updateData: Record<string, any>;
 
         if (renewalData) {
+            if (!Number.isFinite(renewalData.planPrice) || renewalData.planPrice <= 0 || Number.isNaN(renewalData.startDate.getTime())) {
+                throw new Error('El precio o la fecha de renovación no son válidos.');
+            }
+            if (membershipAmount < 0 || membershipAmount > renewalData.planPrice || (combined && membershipAmount <= 0)) {
+                throw new Error('El abono al nuevo plan debe ser positivo para un cobro combinado y no superar el precio del plan.');
+            }
+            if (combined && outstandingDebt !== roundMoney(getMemberFinancials(selectedMember).currentDebt)) {
+                throw new Error('La deuda cambió desde que abriste el formulario. Ciérralo y revisa el desglose actualizado antes de cobrar.');
+            }
+            if (outstandingDebt > 0 && !combined) {
+                alert(`Primero registra el pago de la deuda anterior (S/ ${outstandingDebt.toFixed(2)}). La renovación no incluye ni cancela esa deuda.`);
+                return;
+            }
             const existingFutureDebt = Math.max(0, Number(currentMemberData.futureDebt) || 0);
             const existingFuturePeriod = currentHistory.find((period) => period.status === 'future');
             const existingFutureStartStr = String(currentMemberData.futureDebtStartDate || existingFuturePeriod?.startDate || '');
@@ -1959,25 +2015,84 @@ export function MembersPage() {
 
             const startStr = formatLocalDateInput(renewalData.startDate);
             const endStr = formatLocalDateInput(newEndDate);
-            const newDebt = Math.max(0, renewalData.planPrice - amount);
+            const newDebt = roundMoney(Math.max(0, renewalData.planPrice - membershipAmount));
             const renewalStart = new Date(renewalData.startDate);
             renewalStart.setHours(0, 0, 0, 0);
             const isFutureRenewal = renewalStart > todayStart;
-            const renewalPayment = amount > 0 ? [{
-                amount,
+            const membershipPeriodId = `membership_${selectedMember.id}_${startStr}_${Date.now()}`;
+            Object.assign(receiptSnapshot, {
+                membershipPeriodId,
+                amount: membershipAmount,
+                remainingBalance: newDebt,
+                planPrice: renewalData.planPrice,
+                startDate: startStr,
+                endDate: endStr
+            });
+            const renewalPayment: MembershipPaymentRecord[] = paymentRef ? [{
+                paymentId: paymentRef.id,
+                membershipPeriodId,
+                ...(paymentGroupId ? { paymentGroupId } : {}),
+                receiptSnapshot,
+                amount: membershipAmount,
                 method,
                 date: today.toISOString(),
                 type: isFutureRenewal ? 'future_renewal_advance' : 'renewal_payment'
             }] : [];
+            let settledHistory = [...currentHistory];
+            if (debtPaymentRef) {
+                // A combined payment cancels the old balance explicitly; never apply its total to the new plan.
+                const debtPeriods = settledHistory.filter(period => period.debt > 0 && period.status !== 'future');
+                if (debtPeriods.length > 1) {
+                    throw new Error('Hay deudas en varios períodos. Revísalas antes de combinar el cobro.');
+                }
+                let debtIndex = settledHistory.findIndex(period => roundMoney(period.debt) === debtAmount && period.status !== 'future');
+                if (debtIndex < 0) {
+                    if (settledHistory.some(period => period.debt > 0 && period.status !== 'future')) {
+                        throw new Error('La deuda del historial no coincide con el saldo actual. Revisa la ficha antes de combinar cobros.');
+                    }
+                    settledHistory.push(buildLegacyMembershipPeriod(freshMember, debtAmount));
+                    debtIndex = settledHistory.length - 1;
+                }
+                const oldPeriod = settledHistory[debtIndex];
+                const debtReceipt: ReceiptSnapshot = {
+                    ...receiptSnapshot,
+                    reference: `BOL-${debtPaymentRef.id.substring(0, 6).toUpperCase()}`,
+                    membershipPeriodId: oldPeriod.id,
+                    amount: debtAmount,
+                    kind: 'debt',
+                    concept: 'Pago de deuda',
+                    remainingBalance: 0,
+                    planPrice: oldPeriod.planPrice,
+                    startDate: oldPeriod.startDate,
+                    endDate: oldPeriod.endDate
+                };
+                debtPaymentRecord = {
+                    paymentId: debtPaymentRef.id,
+                    membershipPeriodId: oldPeriod.id,
+                    ...(paymentGroupId ? { paymentGroupId } : {}),
+                    receiptSnapshot: debtReceipt,
+                    amount: debtAmount,
+                    method,
+                    date: today.toISOString(),
+                    type: 'debt_payment'
+                };
+                settledHistory[debtIndex] = {
+                    ...oldPeriod,
+                    amountPaid: roundMoney(oldPeriod.amountPaid + debtAmount),
+                    debt: 0,
+                    status: 'closed',
+                    payments: [...oldPeriod.payments, debtPaymentRecord]
+                };
+            }
             const nextHistory: MembershipPeriod[] = [
-                ...currentHistory.map((period) => period.status === 'active' ? { ...period, status: 'closed' as const } : period),
+                ...settledHistory.map((period) => period.status === 'active' ? { ...period, status: 'closed' as const } : period),
                 {
-                    id: `membership_${selectedMember.id}_${startStr}_${Date.now()}`,
+                    id: membershipPeriodId,
                     plan: renewalData.plan,
                     startDate: startStr,
                     endDate: endStr,
                     planPrice: renewalData.planPrice,
-                    amountPaid: amount,
+                    amountPaid: membershipAmount,
                     debt: newDebt,
                     status: isFutureRenewal ? 'future' : 'active',
                     payments: renewalPayment,
@@ -1989,7 +2104,7 @@ export function MembersPage() {
                 status: 'active',
                 plan: renewalData.plan,
                 planPrice: renewalData.planPrice,
-                amountPaid: amount,
+                amountPaid: membershipAmount,
                 debt: isFutureRenewal ? 0 : newDebt,
                 futureDebt: isFutureRenewal ? newDebt : 0,
                 futureDebtStartDate: isFutureRenewal ? startStr : '',
@@ -2007,29 +2122,41 @@ export function MembersPage() {
                     renewalFollowupSentAt: null,
                     updatedAt: today.toISOString()
                 },
-                ...(amount > 0 ? {
-                    payments: arrayUnion({
-                        amount,
-                        method,
-                        date: today.toISOString(),
-                        type: isFutureRenewal ? 'future_renewal_advance' : 'renewal_payment'
-                    })
+                ...(renewalPayment.length > 0 ? {
+                    payments: arrayUnion(...(debtPaymentRecord ? [debtPaymentRecord] : []), ...renewalPayment)
                 } : {}),
                 updatedAt: serverTimestamp()
             };
         } else {
-            const prevPaid = selectedMember.amountPaid || 0;
-            const pendingDebt = Math.max(0, Number(selectedMember.debt) || 0);
-            if (pendingDebt > 0 && amount > pendingDebt) {
+            const prevPaid = Number(currentMemberData.amountPaid) || 0;
+            const pendingDebt = outstandingDebt;
+            if (combined || amount <= 0 || amount > pendingDebt) {
                 alert(`El pago de deuda no puede superar S/ ${pendingDebt.toFixed(2)}. Para cobrar más, usa Renovar membresía.`);
                 return;
             }
-            const newTotalPaid = prevPaid + amount;
-            const newDebt = Math.max(0, pendingDebt - amount);
-            let nextHistory = currentHistory.length > 0 ? [...currentHistory] : [buildLegacyMembershipPeriod(selectedMember, pendingDebt)];
-            const activeIndex = [...nextHistory].reverse().findIndex((period) => period.status === 'active' || period.status === 'future');
+            const newTotalPaid = roundMoney(prevPaid + amount);
+            const newDebt = roundMoney(Math.max(0, pendingDebt - amount));
+            let nextHistory = currentHistory.length > 0 ? [...currentHistory] : [buildLegacyMembershipPeriod(freshMember, pendingDebt)];
+            const activeIndex = [...nextHistory].reverse().findIndex((period) => period.debt > 0
+                && (period.status !== 'future' || period.startDate <= formatLocalDateInput(today)));
+            if (activeIndex < 0) {
+                nextHistory.push(buildLegacyMembershipPeriod(freshMember, pendingDebt));
+            }
             const historyIndex = activeIndex >= 0 ? nextHistory.length - 1 - activeIndex : nextHistory.length - 1;
+            if (roundMoney(nextHistory[historyIndex].debt) !== pendingDebt) {
+                throw new Error('La deuda del historial no coincide con el saldo actual. Revisa la ficha antes de cobrar.');
+            }
+            const paidPeriod = nextHistory[historyIndex];
+            Object.assign(receiptSnapshot, {
+                membershipPeriodId: paidPeriod.id,
+                remainingBalance: newDebt,
+                planPrice: paidPeriod.planPrice,
+                startDate: paidPeriod.startDate,
+                endDate: paidPeriod.endDate
+            });
             const paymentRecord: MembershipPaymentRecord = {
+                membershipPeriodId: paidPeriod.id,
+                ...(paymentRef ? { paymentId: paymentRef.id, receiptSnapshot } : {}),
                 amount,
                 method,
                 date: today.toISOString(),
@@ -2047,16 +2174,16 @@ export function MembersPage() {
                     payments: [...(period.payments || []), paymentRecord]
                 };
             });
-            const previousFutureDebt = Math.max(0, Number(selectedMember.futureDebt) || 0);
-            const futureDebtDate = selectedMember.futureDebtStartDate ? new Date(`${selectedMember.futureDebtStartDate}T00:00:00`) : null;
+            const previousFutureDebt = Math.max(0, Number(currentMemberData.futureDebt) || 0);
+            const futureDebtDate = currentMemberData.futureDebtStartDate ? new Date(`${currentMemberData.futureDebtStartDate}T00:00:00`) : null;
             const todayStart = new Date(today);
             todayStart.setHours(0, 0, 0, 0);
             const isExpiredFutureDebt = !!futureDebtDate && futureDebtDate <= todayStart;
             const nextFutureDebt = isExpiredFutureDebt ? Math.min(previousFutureDebt, newDebt) : previousFutureDebt;
 
-            const expirationStart = selectedMember.expirationDateObj ? new Date(selectedMember.expirationDateObj) : null;
+            const expirationStart = freshMember.expirationDateObj ? new Date(freshMember.expirationDateObj) : null;
             expirationStart?.setHours(0, 0, 0, 0);
-            const currentStatus = expirationStart ? getMembershipStatus(expirationStart, selectedMember.status) : 'active';
+            const currentStatus = expirationStart ? getMembershipStatus(expirationStart, currentMemberData.status) : 'active';
 
             updateData = {
                 status: currentStatus,
@@ -2064,28 +2191,27 @@ export function MembersPage() {
                 debt: newDebt,
                 membershipHistory: nextHistory,
                 futureDebt: nextFutureDebt,
-                futureDebtStartDate: nextFutureDebt > 0 ? selectedMember.futureDebtStartDate || '' : '',
-                futureDebtPlan: nextFutureDebt > 0 ? selectedMember.futureDebtPlan || '' : '',
-                futureDebtPlanPrice: nextFutureDebt > 0 ? selectedMember.futureDebtPlanPrice || 0 : 0,
-                payments: arrayUnion({
-                    amount,
-                    method,
-                    date: today.toISOString(),
-                    type: 'debt_payment',
-                    concept: 'Pago de deuda'
-                }),
+                futureDebtStartDate: nextFutureDebt > 0 ? currentMemberData.futureDebtStartDate || '' : '',
+                futureDebtPlan: nextFutureDebt > 0 ? currentMemberData.futureDebtPlan || '' : '',
+                futureDebtPlanPrice: nextFutureDebt > 0 ? currentMemberData.futureDebtPlanPrice || 0 : 0,
+                payments: arrayUnion({ ...paymentRecord, concept: 'Pago de deuda' }),
                 updatedAt: serverTimestamp()
             };
         }
 
-        await updateDoc(memberRef, updateData);
+        const batch = writeBatch(db);
+        batch.update(memberRef, updateData);
 
-        if (amount > 0) {
-            await addDoc(collection(db, 'payments'), {
-                memberName: selectedMember.name,
+        if (paymentRef) {
+            batch.set(paymentRef, {
+                paymentId: paymentRef.id,
+                membershipPeriodId: receiptSnapshot.membershipPeriodId,
+                receiptSnapshot,
+                memberName: receiptSnapshot.memberName,
                 memberId: selectedMember.id,
-                concept: renewalData?.plan || 'Pago de deuda',
-                amount,
+                concept: receiptSnapshot.concept,
+                amount: receiptSnapshot.amount,
+                ...(paymentGroupId ? { paymentGroupId } : {}),
                 method: methodMap[method] || method,
                 invoiceType: 'Boleta',
                 paymentType: renewalData ? 'renewal_payment' : 'debt_payment',
@@ -2093,6 +2219,25 @@ export function MembersPage() {
                 createdAt: serverTimestamp()
             });
         }
+
+        if (debtPaymentRef && debtPaymentRecord?.receiptSnapshot) {
+            batch.set(debtPaymentRef, {
+                paymentId: debtPaymentRef.id,
+                membershipPeriodId: debtPaymentRecord.membershipPeriodId,
+                receiptSnapshot: debtPaymentRecord.receiptSnapshot,
+                paymentGroupId,
+                memberName: receiptSnapshot.memberName,
+                memberId: selectedMember.id,
+                concept: 'Pago de deuda',
+                amount: debtAmount,
+                method: receiptSnapshot.method,
+                invoiceType: 'Boleta',
+                paymentType: 'debt_payment',
+                date: today,
+                createdAt: serverTimestamp()
+            });
+        }
+        await batch.commit();
 
         setShowCashPaymentModal(false);
         setCashPaymentStartsWithRenewal(false);
@@ -2149,10 +2294,30 @@ export function MembersPage() {
                 const memberRef = doc(collection(db, 'members'));
                 const paymentRef = initialPayment ? doc(collection(db, 'payments')) : null;
                 const invoice = paymentRef ? `BOL-${paymentRef.id.substring(0, 6).toUpperCase()}` : '';
+                const membershipPeriodId = `membership_${memberRef.id}_${membershipStartDateStr || Date.now()}`;
+                if (initialPayment && paymentRef) {
+                    initialPayment.paymentId = paymentRef.id;
+                    initialPayment.membershipPeriodId = membershipPeriodId;
+                    initialPayment.receiptSnapshot = {
+                        version: 1,
+                        reference: invoice,
+                        membershipPeriodId,
+                        memberName: data.name,
+                        date: registrationDate.toISOString(),
+                        amount: initialAmountPaid,
+                        method: initialPaymentMethod,
+                        kind: 'membership',
+                        concept: data.plan,
+                        remainingBalance: currentDebt,
+                        planPrice: Number(data.planPrice) || 0,
+                        startDate: membershipStartDateStr,
+                        endDate: data.expirationDateStr || ''
+                    };
+                }
                 const batch = writeBatch(db);
                 const membershipPeriod = {
                     ...currentMembershipPeriod,
-                    id: `membership_${memberRef.id}_${membershipStartDateStr || Date.now()}`
+                    id: membershipPeriodId
                 };
 
                 batch.set(memberRef, {
@@ -2180,6 +2345,9 @@ export function MembersPage() {
 
                 if (paymentRef && initialPayment) {
                     batch.set(paymentRef, {
+                        paymentId: paymentRef.id,
+                        membershipPeriodId,
+                        receiptSnapshot: initialPayment.receiptSnapshot,
                         memberName: data.name,
                         memberId: memberRef.id,
                         phone: data.phone,
@@ -2196,8 +2364,9 @@ export function MembersPage() {
 
                 await batch.commit();
 
-                if (initialPayment && paymentRef) {
+                if (initialPayment?.receiptSnapshot && paymentRef) {
                     setRegistrationVoucher({
+                        receiptSnapshot: initialPayment.receiptSnapshot,
                         memberName: data.name,
                         phone: data.phone,
                         plan: data.plan,

@@ -9,6 +9,7 @@ import { collection, query, orderBy, onSnapshot, doc, getDoc, updateDoc, deleteD
 import { httpsCallable } from 'firebase/functions';
 import { db, functions } from '@/lib/firebase';
 import { NewInvoiceDialog } from '@/components/dashboard/NewInvoiceDialog';
+import { canCombineReceipts, formatCombinedReceipt, formatPaymentReceipt, receiptFromPayment, paymentDate, paymentDateValue, receiptDate, type ReceiptSnapshot } from '../../../functions/src/utils/paymentReceipt';
 
 interface Transaction {
     id: string;
@@ -25,11 +26,12 @@ interface Transaction {
     phone?: string;
     orderId?: string;
     createdFrom?: 'member' | 'payment';
+    receipt: ReceiptSnapshot;
 }
 
 function toDate(value: any): Date {
-    if (value?.toDate) return value.toDate();
-    return new Date(value || new Date());
+    const text = paymentDateValue(value);
+    return new Date(/^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T00:00:00-05:00` : text);
 }
 
 function amountKey(value: any): string {
@@ -38,39 +40,21 @@ function amountKey(value: any): string {
 
 function isSameRecordedPayment(memberPayment: any, paymentDoc: any): boolean {
     if (!paymentDoc.memberId) return false;
+    if (memberPayment.paymentId || paymentDoc.paymentId) {
+        return Boolean(memberPayment.paymentId && memberPayment.paymentId === paymentDoc.paymentId);
+    }
     if (amountKey(memberPayment.amount) !== amountKey(paymentDoc.amount)) return false;
 
     const memberDate = toDate(memberPayment.date);
     const docDate = toDate(paymentDoc.date || paymentDoc.createdAt);
     const timeDiffMs = Math.abs(memberDate.getTime() - docDate.getTime());
 
-    // Cash payments created from MembersPage are written to both places using
-    // the same timestamp. Keep one visible row so revenue is not double counted.
-    return timeDiffMs <= 5 * 60 * 1000;
+    // Legacy dual writes used exactly the same timestamp. Do not merge nearby payments.
+    return timeDiffMs === 0 && String(memberPayment.method || '').toLowerCase() === String(paymentDoc.method || '').toLowerCase();
 }
 
 function formatVoucherText(tx: Transaction): string {
-    const lines = [
-        '---------------------',
-        'MEGAGYM',
-        'COMPROBANTE DE PAGO',
-        '---------------------',
-        `Cliente: ${tx.user}`,
-        `Comprobante: ${tx.invoice}`,
-        `Fecha: ${tx.date}`,
-        `Concepto: ${tx.plan}`,
-        `Metodo: ${tx.method}`,
-        `Monto pagado: S/ ${tx.amount.toFixed(2)}`,
-    ];
-
-    if (tx.orderId) {
-        lines.push(`Orden: ${tx.orderId}`);
-    }
-
-    lines.push('---------------------');
-    lines.push('Gracias por entrenar con nosotros.');
-
-    return lines.join('\n');
+    return formatPaymentReceipt(tx.receipt);
 }
 
 export function PaymentsPage() {
@@ -94,6 +78,13 @@ export function PaymentsPage() {
     const [openMenuId, setOpenMenuId] = useState<string | null>(null);
     const [voucherTx, setVoucherTx] = useState<Transaction | null>(null);
     const [sendingVoucher, setSendingVoucher] = useState(false);
+    const [showCombined, setShowCombined] = useState(false);
+    const linkedReceipts = voucherTx?.receipt.paymentGroupId
+        ? transactions.filter(tx => tx.memberId === voucherTx.memberId && tx.receipt.paymentGroupId === voucherTx.receipt.paymentGroupId).map(tx => tx.receipt)
+        : [];
+    const combinedAvailable = canCombineReceipts(linkedReceipts);
+    const voucherText = voucherTx ? (showCombined && combinedAvailable ? formatCombinedReceipt(linkedReceipts) : formatVoucherText(voucherTx)) : '';
+    const openVoucher = (tx: Transaction) => { setShowCombined(false); setVoucherTx(tx); };
 
     const handleSendVoucher = async () => {
         if (!voucherTx?.phone) {
@@ -106,7 +97,7 @@ export function PaymentsPage() {
             const sendManualWhatsAppMessage = httpsCallable(functions, 'sendManualWhatsAppMessage');
             await sendManualWhatsAppMessage({
                 phone: voucherTx.phone,
-                content: formatVoucherText(voucherTx)
+                content: voucherText
             });
             alert('Voucher reenviado por WhatsApp.');
         } catch (error: any) {
@@ -175,7 +166,7 @@ export function PaymentsPage() {
             for (let i = 5; i >= 0; i--) {
                 const d = new Date();
                 d.setMonth(d.getMonth() - i);
-                const displayMonth = d.toLocaleString('es-ES', { month: 'short' }).charAt(0).toUpperCase() + d.toLocaleString('es-ES', { month: 'short' }).slice(1);
+                const displayMonth = d.toLocaleString('es-ES', { month: 'short', timeZone: 'America/Lima' }).charAt(0).toUpperCase() + d.toLocaleString('es-ES', { month: 'short', timeZone: 'America/Lima' }).slice(1);
                 if (!monthlyRevenue[displayMonth]) monthlyRevenue[displayMonth] = 0;
             }
 
@@ -195,13 +186,16 @@ export function PaymentsPage() {
 
                         const amount = Number(pago.amount) || 0;
                         if (amount <= 0) return;
-                        let dateObj = new Date();
-                        if (pago.date) dateObj = new Date(pago.date);
+                        const receipt = receiptFromPayment(pago, {
+                            reference: `PAG-${data.id.substring(0, 4).toUpperCase()}-${pIndex + 1}`,
+                            memberName: data.name || 'Usuario Desconocido', date: paymentDate(pago)
+                        }, data.membershipHistory);
+                        const dateObj = toDate(receipt.date || new Date(0));
 
                         total += amount;
                         if (dateObj >= thirtyDaysAgo) count30Days++;
 
-                        const monthName = dateObj.toLocaleString('es-ES', { month: 'short' });
+                        const monthName = dateObj.toLocaleString('es-ES', { month: 'short', timeZone: 'America/Lima' });
                         const displayMonth = monthName.charAt(0).toUpperCase() + monthName.slice(1);
                         if (monthlyRevenue.hasOwnProperty(displayMonth)) {
                             monthlyRevenue[displayMonth] += amount;
@@ -211,9 +205,9 @@ export function PaymentsPage() {
                             id: `${data.id}-${pIndex}`,
                             invoice: `PAG-${data.id.substring(0, 4).toUpperCase()}-${pIndex + 1}`,
                             user: data.name || 'Usuario Desconocido',
-                            plan: data.plan || 'Membresía',
+                            plan: pago.receiptSnapshot?.concept || pago.concept || pago.plan || 'Pago histórico',
                             amount,
-                            date: dateObj.toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' }),
+                            date: receiptDate(receipt.date),
                             rawDate: dateObj,
                             method: pago.method || 'Efectivo',
                             status: 'Pagado',
@@ -221,7 +215,8 @@ export function PaymentsPage() {
                             memberId: data.id,
                             phone: data.phone || '',
                             orderId: pago.orderId || pago.chargeId || '',
-                            createdFrom: 'member'
+                            createdFrom: 'member',
+                            receipt
                         });
                     });
                 } else {
@@ -230,14 +225,17 @@ export function PaymentsPage() {
                     const debt = Number(data.debt) || 0;
                     if (amountPaid === 0) return;
 
-                    let dateObj = new Date();
-                    if (data.createdAt?.toDate) dateObj = data.createdAt.toDate();
+                    const receipt = receiptFromPayment({ amount: amountPaid, method: 'No registrado' }, {
+                        reference: `PAG-${data.id.substring(0, 6).toUpperCase()}`, memberName: data.name || 'Usuario Desconocido',
+                        date: paymentDate({ date: data.createdAt }), concept: 'Pago histórico sin detalle de aplicación'
+                    });
+                    const dateObj = toDate(receipt.date || new Date(0));
 
                     total += amountPaid;
                     if (debt > 0) pending += debt;
                     if (dateObj >= thirtyDaysAgo) count30Days++;
 
-                    const monthName = dateObj.toLocaleString('es-ES', { month: 'short' });
+                    const monthName = dateObj.toLocaleString('es-ES', { month: 'short', timeZone: 'America/Lima' });
                     const displayMonth = monthName.charAt(0).toUpperCase() + monthName.slice(1);
                     if (monthlyRevenue.hasOwnProperty(displayMonth)) {
                         monthlyRevenue[displayMonth] += amountPaid;
@@ -249,14 +247,15 @@ export function PaymentsPage() {
                         user: data.name || 'Usuario Desconocido',
                         plan: data.plan || 'Membresía',
                         amount: amountPaid,
-                        date: dateObj.toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' }),
+                        date: receiptDate(receipt.date),
                         rawDate: dateObj,
                         method: 'Efectivo',
                         status: debt > 0 ? 'Pendiente' : 'Pagado',
                         type: 'Boleta',
                         memberId: data.id,
                         phone: data.phone || '',
-                        createdFrom: 'member'
+                        createdFrom: 'member',
+                        receipt
                     });
                 }
             });
@@ -266,15 +265,19 @@ export function PaymentsPage() {
                 const data = doc.data;
                 const amount = Number(data.amount) || 0;
                 if (amount <= 0) return;
-                const dateObj = data.date?.toDate ? data.date.toDate() : (new Date(data.date || new Date()));
                 const linkedMember = data.memberId ? membersData.find((member) => member.id === data.memberId) : null;
+                const receipt = receiptFromPayment({ ...data, paymentId: data.paymentId || doc.id }, {
+                    reference: `${data.invoiceType === 'Factura' ? 'FAC' : 'BOL'}-${doc.id.substring(0, 6).toUpperCase()}`,
+                    memberName: data.memberName || 'Cliente Casual', date: paymentDate(data)
+                }, linkedMember?.membershipHistory);
+                const dateObj = toDate(receipt.date || new Date(0));
 
                 total += amount;
                 // Manual payments are usually "paid" immediately, no debt tracking here yet.
                 if (dateObj >= thirtyDaysAgo) count30Days++;
 
                 // Chart
-                const monthName = dateObj.toLocaleString('es-ES', { month: 'short' });
+                const monthName = dateObj.toLocaleString('es-ES', { month: 'short', timeZone: 'America/Lima' });
                 const displayMonth = monthName.charAt(0).toUpperCase() + monthName.slice(1);
                 if (monthlyRevenue.hasOwnProperty(displayMonth)) {
                     monthlyRevenue[displayMonth] += amount;
@@ -286,7 +289,7 @@ export function PaymentsPage() {
                     user: data.memberName || 'Cliente Casual',
                     plan: data.concept || 'Venta',
                     amount: amount,
-                    date: dateObj.toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' }),
+                    date: receiptDate(receipt.date),
                     rawDate: dateObj,
                     method: data.method || 'Efectivo',
                     status: 'Pagado',
@@ -294,7 +297,8 @@ export function PaymentsPage() {
                     memberId: data.memberId || linkedMember?.id,
                     phone: data.phone || linkedMember?.phone || '',
                     orderId: data.orderId || data.chargeId || '',
-                    createdFrom: 'payment'
+                    createdFrom: 'payment',
+                    receipt
                 });
             });
 
@@ -438,7 +442,7 @@ export function PaymentsPage() {
                                         <>
                                             <button type="button" aria-label="Cerrar acciones" className="fixed inset-0 z-40 bg-black/40" onClick={() => setOpenMenuId(null)} />
                                             <div className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-50 rounded-xl border border-white/10 bg-neutral-900 p-1.5 shadow-2xl">
-                                                <button type="button" onClick={() => { setVoucherTx(tx); setOpenMenuId(null); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-3 text-sm text-gray-200 hover:bg-neutral-800">
+                                                <button type="button" onClick={() => { openVoucher(tx); setOpenMenuId(null); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-3 text-sm text-gray-200 hover:bg-neutral-800">
                                                     <Receipt className="h-4 w-4 text-green-400" /> Ver o reenviar voucher
                                                 </button>
                                                 <button type="button" onClick={() => handleDeletePayment(tx.id)} className="flex w-full items-center gap-2 rounded-lg px-3 py-3 text-sm text-red-400 hover:bg-neutral-800">
@@ -648,7 +652,7 @@ export function PaymentsPage() {
                                                         <button
                                                             className="w-full text-left px-4 py-2 text-sm text-gray-200 hover:bg-neutral-700 rounded-t-md flex items-center gap-2"
                                                             onClick={() => {
-                                                                setVoucherTx(tx);
+                                                                openVoucher(tx);
                                                                 setOpenMenuId(null);
                                                             }}
                                                         >
@@ -683,7 +687,7 @@ export function PaymentsPage() {
             )}
             {voucherTx && (
                 <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4">
-                    <div className="bg-neutral-900 border border-neutral-800 rounded-lg w-full max-w-md">
+                    <div className="bg-neutral-900 border border-neutral-800 rounded-lg w-full min-w-0 max-w-md max-h-[90dvh] overflow-y-auto">
                         <div className="p-5 border-b border-neutral-800 flex items-center justify-between">
                             <div>
                                 <h2 className="text-lg font-bold text-white">Voucher de pago</h2>
@@ -699,8 +703,12 @@ export function PaymentsPage() {
                             </Button>
                         </div>
                         <div className="p-5 space-y-4">
-                            <pre className="whitespace-pre-wrap rounded-md border border-neutral-700 bg-neutral-950 p-4 text-sm text-gray-200 font-sans">
-                                {formatVoucherText(voucherTx)}
+                            {combinedAvailable && <label className="flex items-start gap-2 text-sm text-gray-300">
+                                <input type="checkbox" checked={showCombined} onChange={e => setShowCombined(e.target.checked)} />
+                                Resumen conjunto de los dos movimientos vinculados (no registra otro pago)
+                            </label>}
+                            <pre className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border border-neutral-700 bg-neutral-950 p-4 text-sm text-gray-200 font-sans">
+                                {voucherText}
                             </pre>
                             {!voucherTx.phone && (
                                 <p className="text-sm text-yellow-400">

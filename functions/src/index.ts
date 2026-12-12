@@ -1,4 +1,7 @@
 import * as functions from "firebase-functions/v1";
+import { formatPaymentReceipt } from './utils/paymentReceipt';
+import { createBackendReceipt, findDebtMembershipPeriod } from './utils/backendPaymentReceipt';
+import { sendPaymentReceiptMessage } from './utils/sendPaymentReceiptMessage';
 import {
     getPublicClassScheduleHandler,
     getPublicClassSessionHandler,
@@ -173,7 +176,7 @@ function addDaysToLimaDate(dateString: string, days: number) {
     return getLimaDateString(date);
 }
 
-function getMembershipPlanDetails(planName: string, paidAmount: number) {
+function getMembershipPlanDetails(planName: string) {
     const normalized = String(planName || '').toLowerCase();
     if (normalized.includes('interdiario')) return { name: 'Plan Interdiario', price: 50, days: 30 };
     if (normalized.includes('trimestral') || normalized.includes('3') || normalized.includes('tres')) {
@@ -182,7 +185,7 @@ function getMembershipPlanDetails(planName: string, paidAmount: number) {
     if (normalized.includes('bimestral') || normalized.includes('2') || normalized.includes('dos')) {
         return { name: 'Plan Bimestral', price: 120, days: 60 };
     }
-    return { name: 'Plan Mensual', price: paidAmount > 0 ? paidAmount : 70, days: 30 };
+    return { name: 'Plan Mensual', price: 70, days: 30 };
 }
 
 function buildMembershipRenewalData(
@@ -190,26 +193,36 @@ function buildMembershipRenewalData(
     memberId: string,
     memberData: any,
     planName: string,
-    paidAmount: number
+    paidAmount: number,
+    paymentInfo: { orderId?: string; chargeId?: string }
 ) {
-    const plan = getMembershipPlanDetails(planName, paidAmount);
+    const plan = getMembershipPlanDetails(planName);
     const today = getLimaDateString();
     const currentEnd = String(memberData.endDate || '');
     const startDate = currentEnd >= today ? addDaysToLimaDate(currentEnd, 1) : today;
     const endDate = addDaysToLimaDate(startDate, plan.days - 1);
     const nowIso = new Date().toISOString();
     const debt = Math.max(0, plan.price - paidAmount);
+    const membershipPeriodId = `membership_${memberId}_${startDate}_${Date.now()}`;
+    const paymentId = paymentInfo.chargeId || paymentInfo.orderId || `payment_${membershipPeriodId}`;
+    const receiptSnapshot = createBackendReceipt({
+        reference: paymentInfo.chargeId || paymentInfo.orderId || `membership_${memberId}_${nowIso}`,
+        memberName: memberData.name || 'Cliente', date: nowIso,
+        amount: paidAmount, method: 'Culqi', kind: 'membership', concept: plan.name,
+        remainingBalance: debt, planPrice: plan.price, startDate, endDate, membershipPeriodId,
+    });
+    const payment = { paymentId, membershipPeriodId, amount: paidAmount, method: 'Culqi', date: nowIso, type: 'renewal_payment', ...paymentInfo, receiptSnapshot };
     const history = Array.isArray(memberData.membershipHistory)
         ? memberData.membershipHistory.map((period: any) =>
             period?.status === 'active' ? { ...period, status: 'closed' } : period
         )
         : [];
     history.push({
-        id: `membership_${memberId}_${startDate}_${Date.now()}`,
+        id: membershipPeriodId,
         plan: plan.name, startDate, endDate, planPrice: plan.price,
         amountPaid: paidAmount, debt,
         status: startDate > today ? 'future' : 'active',
-        payments: [{ amount: paidAmount, method: 'Culqi', date: nowIso, type: 'renewal_payment' }],
+        payments: [payment],
         createdAt: nowIso
     });
     return {
@@ -217,6 +230,7 @@ function buildMembershipRenewalData(
         expirationDate: adminInner.firestore.Timestamp.fromDate(parseLimaDate(endDate)),
         amountPaid: paidAmount, planPrice: plan.price, debt,
         membershipHistory: history,
+        payments: adminInner.firestore.FieldValue.arrayUnion(payment),
         assistantMemory: {
             ...(memberData.assistantMemory || {}),
             renewalIntent: null,
@@ -309,6 +323,20 @@ async function createPaidClassBooking(db: any, phone: string, classId: string, b
         }
 
         const bookingRef = db.collection('bookings').doc();
+        const memberData = memberDoc.data() || {};
+        const nowIso = new Date().toISOString();
+        const receiptSnapshot = createBackendReceipt({
+            reference: paymentInfo.chargeId || paymentInfo.orderId || bookingRef.id,
+            memberName: memberData.name || 'Cliente', date: nowIso,
+            amount: Number(paymentInfo.amount), method: paymentInfo.method || 'Culqi',
+            kind: 'other', concept: `${classData.name || 'Clase grupal'} · ${bookingDate}`,
+        });
+        transaction.update(memberDoc.ref, {
+            payments: admin.firestore.FieldValue.arrayUnion({
+                amount: Number(paymentInfo.amount), method: paymentInfo.method || 'Culqi',
+                date: nowIso, type: 'class_booking', receiptSnapshot,
+            }),
+        });
         transaction.update(classRef, { reservationVersion: admin.firestore.FieldValue.increment(1) });
         transaction.set(bookingRef, {
             memberId: memberDoc.id,
@@ -318,13 +346,14 @@ async function createPaidClassBooking(db: any, phone: string, classId: string, b
             paymentType: 'class_booking',
             paymentAmount: paymentInfo.amount,
             paymentMethod: paymentInfo.method || 'Culqi',
+            receiptSnapshot,
             culqiChargeId: paymentInfo.chargeId || '',
             culqiOrderId: paymentInfo.orderId || '',
             created_at: admin.firestore.FieldValue.serverTimestamp()
         });
 
-        const memberData = memberDoc.data() || {};
         return {
+            receiptSnapshot,
             bookingId: bookingRef.id,
             memberName: memberData.name || 'Cliente',
             phone: memberData.phone || phone,
@@ -352,36 +381,68 @@ async function applyDebtPayment(db: any, adminInner: any, phone: string, payment
     const newDebt = Math.max(0, currentDebt - paidAmount);
     const prevPaid = Number(memberData.amountPaid) || 0;
     const nowIso = new Date().toISOString();
-
-    await memberRef.update({
+    const paymentRef = db.collection('payments').doc();
+    const linkedPeriod = paidAmount <= currentDebt ? findDebtMembershipPeriod(memberData, currentDebt) : null;
+    const periodDetails = linkedPeriod ? {
+        membershipPeriodId: linkedPeriod.period.id,
+        ...(Number.isFinite(linkedPeriod.period.planPrice) ? { planPrice: linkedPeriod.period.planPrice } : {}),
+        ...(typeof linkedPeriod.period.startDate === 'string' && linkedPeriod.period.startDate ? { startDate: linkedPeriod.period.startDate } : {}),
+        ...(typeof linkedPeriod.period.endDate === 'string' && linkedPeriod.period.endDate ? { endDate: linkedPeriod.period.endDate } : {}),
+    } : {};
+    const receiptSnapshot = createBackendReceipt({
+        reference: paymentInfo.chargeId || paymentInfo.orderId || paymentRef.id,
+        memberName: memberData.name || 'Cliente', date: nowIso,
+        amount: paidAmount, method: paymentInfo.method || 'Culqi',
+        kind: 'debt', concept: 'Pago de deuda', remainingBalance: newDebt, ...periodDetails,
+    });
+    const paymentRecord = {
+        amount: paidAmount,
+        method: paymentInfo.method || 'Culqi',
+        type: 'debt_payment',
+        paymentId: paymentRef.id,
+        ...(linkedPeriod ? { membershipPeriodId: linkedPeriod.period.id } : {}),
+        receiptSnapshot,
+        date: nowIso,
+        chargeId: paymentInfo.chargeId || '',
+        orderId: paymentInfo.orderId || ''
+    };
+    const membershipHistory = linkedPeriod ? memberData.membershipHistory.map((period: any, index: number) => index === linkedPeriod.index ? {
+        ...period,
+        ...(Number.isFinite(period.amountPaid) ? { amountPaid: period.amountPaid + paidAmount } : {}),
+        debt: newDebt,
+        payments: [...(Array.isArray(period.payments) ? period.payments : []), paymentRecord],
+    } : period) : null;
+    const batch = db.batch();
+    batch.update(memberRef, {
         debt: newDebt,
         amountPaid: prevPaid + paidAmount,
         paymentApprovedAt: nowIso,
         culqiChargeId: paymentInfo.chargeId || memberData.culqiChargeId || '',
         culqiOrderId: paymentInfo.orderId || memberData.culqiOrderId || '',
-        payments: adminInner.firestore.FieldValue.arrayUnion({
-            amount: paidAmount,
-            method: paymentInfo.method || 'Culqi',
-            type: 'debt_payment',
-            date: nowIso,
-            chargeId: paymentInfo.chargeId || '',
-            orderId: paymentInfo.orderId || ''
-        }),
+        payments: adminInner.firestore.FieldValue.arrayUnion(paymentRecord),
+        ...(membershipHistory ? { membershipHistory } : {}),
         updatedAt: adminInner.firestore.FieldValue.serverTimestamp()
     });
 
-    await db.collection('payments').add({
+    batch.set(paymentRef, {
+        paymentId: paymentRef.id,
+        ...(linkedPeriod ? { membershipPeriodId: linkedPeriod.period.id } : {}),
+        receiptSnapshot,
+        type: 'debt_payment',
         memberName: memberData.name || 'Cliente',
         memberId: memberDoc.id,
         concept: 'Pago de deuda',
         amount: paidAmount,
         method: paymentInfo.method || 'Culqi',
         invoiceType: 'Boleta',
-        date: new Date(),
+        date: new Date(nowIso),
         createdAt: adminInner.firestore.FieldValue.serverTimestamp()
     });
 
+    await batch.commit();
+
     return {
+        receiptSnapshot,
         memberName: memberData.name || 'Cliente',
         phone: memberData.phone || phone,
         paidAmount,
@@ -696,13 +757,8 @@ export const culqiWebhook = functions
                         });
 
                         const twilioClientObj = require('twilio')(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
-                        const firstName = booking.memberName.split(' ')[0];
                         const classTimeLabel = booking.classTime ? ` a las ${formatClassTimeLabel(booking.classTime)}` : '';
-                        await twilioClientObj.messages.create({
-                            from: 'whatsapp:+51907935299',
-                            to: `whatsapp:${booking.phone}`,
-                            body: `¡Listo ${firstName}! 😊 Tu reserva para ${booking.className} con ${booking.instructor} quedó confirmada para el ${bookingDate}${classTimeLabel}. Pago recibido: S/ ${(order.amount / 100).toFixed(2)} 💪`
-                        });
+                        await sendPaymentReceiptMessage(db, twilioClientObj, booking.phone, `${formatPaymentReceipt(booking.receiptSnapshot)}\n\nReserva: ${booking.className}\nFecha de clase: ${bookingDate}${classTimeLabel}\nInstructor: ${booking.instructor}`, booking.receiptSnapshot.reference);
                     } else if (paymentType === 'debt_payment') {
                         const debtPayment = await applyDebtPayment(db, adminInner, phone, {
                             amount: order.amount / 100,
@@ -711,54 +767,25 @@ export const culqiWebhook = functions
                         });
 
                         const twilioClientObj = require('twilio')(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
-                        const firstName = debtPayment.memberName.split(' ')[0];
-                        const remainingText = debtPayment.newDebt > 0
-                            ? `Te queda un saldo pendiente de S/ ${debtPayment.newDebt.toFixed(2)}.`
-                            : 'Tu deuda quedo cancelada.';
-                        await twilioClientObj.messages.create({
-                            from: 'whatsapp:+51907935299',
-                            to: `whatsapp:${debtPayment.phone}`,
-                            body: `Listo ${firstName}. Recibimos tu pago de deuda por S/ ${debtPayment.paidAmount.toFixed(2)}. ${remainingText}`
-                        });
+                        await sendPaymentReceiptMessage(db, twilioClientObj, debtPayment.phone, formatPaymentReceipt(debtPayment.receiptSnapshot), debtPayment.receiptSnapshot.reference);
                     } else {
                         const memberDoc = await findMemberByPhone(db, phone);
                         if (memberDoc) {
                             const memberRef = memberDoc.ref;
                             const memberData = memberDoc.data();
                             const paidAmount = order.amount / 100;
-                            const renewal = buildMembershipRenewalData(adminInner, memberDoc.id, memberData, planName, paidAmount);
-                            const endDate = parseLimaDate(renewal.endDate);
+                            const renewal = buildMembershipRenewalData(adminInner, memberDoc.id, memberData, planName, paidAmount, { orderId: order.id });
 
                             await memberRef.update({
                                 ...renewal,
-                                culqiOrderId: order.id,
-                                payments: adminInner.firestore.FieldValue.arrayUnion({
-                                    amount: paidAmount, method: 'Culqi', date: new Date().toISOString(),
-                                    orderId: order.id, type: 'renewal_payment'
-                                })
+                                culqiOrderId: order.id
                             });
 
-                            const voucher = [
-                                `━━━━━━━━━━━━━━━━━━━━━`,
-                                `🏋️ *MEGAGYM* 🏋️`,
-                                `   COMPROBANTE DE PAGO`,
-                                `━━━━━━━━━━━━━━━━━━━━━`,
-                                `👤 Cliente: ${(memberData.name || 'Cliente').toUpperCase()}`,
-                                `📋 Plan: ${planName || 'Plan 1 Mes'}`,
-                                `💳 Método: Culqi`,
-                                `💰 Monto: S/ ${(order.amount / 100).toFixed(2)}`,
-                                `📅 Vigencia hasta: ${endDate.toISOString().split('T')[0]}`,
-                                `🔖 Orden: ${order.id.toString().slice(-10).toUpperCase()}`,
-                                `━━━━━━━━━━━━━━━━━━━━━`,
-                                `¡Gracias por entrenar con nosotros! 💪`
-                            ].join('\n');
+                            const period = renewal.membershipHistory[renewal.membershipHistory.length - 1];
+                            const voucher = formatPaymentReceipt(period.payments[0].receiptSnapshot);
 
                             const twilioClientObj = require('twilio')(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
-                            await twilioClientObj.messages.create({
-                                from: 'whatsapp:+51907935299',
-                                to: `whatsapp:${phone}`,
-                                body: voucher
-                            });
+                            await sendPaymentReceiptMessage(db, twilioClientObj, memberData.phone || phone, voucher, order.id);
                         }
                     }
                 }
@@ -832,15 +859,7 @@ export const createCulqiCharge = functions
                         });
 
                         const twilioClientObj = require('twilio')(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
-                        const firstName = debtPayment.memberName.split(' ')[0];
-                        const remainingText = debtPayment.newDebt > 0
-                            ? `Te queda un saldo pendiente de S/ ${debtPayment.newDebt.toFixed(2)}.`
-                            : 'Tu deuda quedo cancelada.';
-                        await twilioClientObj.messages.create({
-                            from: 'whatsapp:+51907935299',
-                            to: `whatsapp:${debtPayment.phone}`,
-                            body: `Listo ${firstName}. Recibimos tu pago de deuda por S/ ${debtPayment.paidAmount.toFixed(2)}. ${remainingText}`
-                        });
+                        await sendPaymentReceiptMessage(db, twilioClientObj, debtPayment.phone, formatPaymentReceipt(debtPayment.receiptSnapshot), debtPayment.receiptSnapshot.reference);
                     } else if (paymentType === 'class_booking') {
                         const booking = await createPaidClassBooking(db, phone, String(classId || ''), String(bookingDate || ''), {
                             amount: amount / 100,
@@ -850,65 +869,27 @@ export const createCulqiCharge = functions
                         });
 
                         const twilioClientObj = require('twilio')(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
-                        const firstName = booking.memberName.split(' ')[0];
                         const classTimeLabel = booking.classTime ? ` a las ${formatClassTimeLabel(booking.classTime)}` : '';
-                        await twilioClientObj.messages.create({
-                            from: 'whatsapp:+51907935299',
-                            to: `whatsapp:${booking.phone}`,
-                            body: `¡Listo ${firstName}! 😊 Tu reserva para ${booking.className} con ${booking.instructor} quedó confirmada para el ${bookingDate}${classTimeLabel}. Pago recibido: S/ ${(amount / 100).toFixed(2)} 💪`
-                        });
+                        await sendPaymentReceiptMessage(db, twilioClientObj, booking.phone, `${formatPaymentReceipt(booking.receiptSnapshot)}\n\nReserva: ${booking.className}\nFecha de clase: ${bookingDate}${classTimeLabel}\nInstructor: ${booking.instructor}`, booking.receiptSnapshot.reference);
                     } else {
                         const memberDoc = await findMemberByPhone(db, phone);
                         if (memberDoc) {
                             const memberData = memberDoc.data();
                             const paidAmount = amount / 100;
-                            const renewal = buildMembershipRenewalData(adminInner, memberDoc.id, memberData, planName, paidAmount);
+                            const renewal = buildMembershipRenewalData(adminInner, memberDoc.id, memberData, planName, paidAmount, { chargeId: charge.id, orderId: orderId || '' });
 
                             await memberDoc.ref.update({
                                 ...renewal,
-                                culqiChargeId: charge.id,
-                                payments: adminInner.firestore.FieldValue.arrayUnion({
-                                    amount: paidAmount, method: 'Culqi', date: new Date().toISOString(),
-                                    chargeId: charge.id, orderId: orderId || '', type: 'renewal_payment'
-                                })
+                                culqiChargeId: charge.id
                             });
                             console.log(`Member updated: ${memberDoc.id}`);
 
-                            const voucher = [
-                                '━━━━━━━━━━━━━━━━━━━━━',
-                                '🏋️ *MEGAGYM* 🏋️',
-                                '   COMPROBANTE DE PAGO',
-                                '━━━━━━━━━━━━━━━━━━━━━',
-                                `👤 Cliente: ${String(memberData.name || 'Cliente').toUpperCase()}`,
-                                `📋 Plan: ${renewal.plan}`,
-                                '💳 Método: Culqi',
-                                `💰 Monto: S/ ${paidAmount.toFixed(2)}`,
-                                `📅 Inicio: ${renewal.startDate}`,
-                                `📅 Vigencia hasta: ${renewal.endDate}`,
-                                ...(Number(renewal.debt) > 0 ? [`⚠️ Saldo pendiente: S/ ${Number(renewal.debt).toFixed(2)}`] : []),
-                                `🔖 Operación: ${String(charge.id).slice(-10).toUpperCase()}`,
-                                '━━━━━━━━━━━━━━━━━━━━━',
-                                '¡Gracias por entrenar con nosotros! 💪'
-                            ].join('\n');
+                            const period = renewal.membershipHistory[renewal.membershipHistory.length - 1];
+                            const voucher = formatPaymentReceipt(period.payments[0].receiptSnapshot);
 
                             try {
-                                const whatsappPhone = normalizeWhatsappRecipient(memberData.phone || phone);
                                 const twilioClientObj = require('twilio')(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
-                                const whatsappMessage = await twilioClientObj.messages.create({
-                                    from: 'whatsapp:+51907935299',
-                                    to: `whatsapp:${whatsappPhone}`,
-                                    body: voucher
-                                });
-
-                                await db.collection('messages').add({
-                                    phone: whatsappPhone,
-                                    content: voucher,
-                                    direction: 'outbound',
-                                    timestamp: adminInner.firestore.FieldValue.serverTimestamp(),
-                                    source: 'culqi_payment_voucher',
-                                    twilioMessageSid: whatsappMessage.sid,
-                                    paymentReference: charge.id
-                                });
+                                await sendPaymentReceiptMessage(db, twilioClientObj, memberData.phone || phone, voucher, charge.id);
                                 await memberDoc.ref.update({
                                     lastVoucherQueuedAt: adminInner.firestore.FieldValue.serverTimestamp(),
                                     lastVoucherPaymentReference: charge.id
