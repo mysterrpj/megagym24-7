@@ -1,4 +1,5 @@
 import { deriveMembershipLifecycleStatus, diffDateOnlyDays } from '../reminderPolicy';
+import { loadCurrentRoutine, findRoutineMember, formatCurrentRoutineReply, mentionsRoutine, requestsRoutineLink } from './currentRoutine';
 import { historicalPaymentReceipt, latestPaymentVoucher } from '../utils/backendPaymentReceipt';
 import { formatPaymentReceipt } from '../utils/paymentReceipt';
 
@@ -941,7 +942,7 @@ export async function executeTool(name: string, args: any) {
 
         case 'get_student_routine':
             try {
-                const memberSnap = await findMember(dbInner, args.phone);
+                const memberSnap = await findRoutineMember(dbInner, args.phone);
                 if (!memberSnap || memberSnap.empty) {
                     return { found: false, reason: 'no_member', message: 'No encontré tu membresía con este número.' };
                 }
@@ -956,64 +957,15 @@ export async function executeTool(name: string, args: any) {
                     };
                 }
 
-                const searchRoutines = async (db: any, phone: string) => {
-                    const snap = await db.collection('studentRoutineAssignments')
-                        .where('studentPhone', '==', phone)
-                        .get(); // Retirado el filtro de active para probar si es un problema de datos
-
-                    let routines = snap.docs.map((doc: any) => ({
-                        title: doc.data().routineTitle,
-                        url: doc.data().routineUrl,
-                        createdAt: doc.data().createdAt,
-                        status: doc.data().status
-                    }));
-
-                    // Solo entregar asignaciones activas que tengan URL.
-                    routines = routines.filter((r: any) => r.url && r.status === 'active');
-
-                    // Ordenar por fecha descendente en memoria para evitar requisito de índice compuesto
-                    return routines.sort((a: any, b: any) => {
-                        const dateA = a.createdAt?.toDate ? a.createdAt.toDate() : new Date(a.createdAt || 0);
-                        const dateB = b.createdAt?.toDate ? b.createdAt.toDate() : new Date(b.createdAt || 0);
-                        return dateB.getTime() - dateA.getTime();
-                    });
-                };
-
-                const cleanPhone = args.phone.replace(/\s/g, '');
-                let routines = await searchRoutines(dbInner, cleanPhone);
-
-                if (routines.length === 0) {
-                    // Probar formatos alternativos de teléfono
-                    const base = cleanPhone.replace(/^\+?51/, '');
-                    const formats = new Set([
-                        cleanPhone,
-                        cleanPhone.startsWith('+') ? cleanPhone.slice(1) : '+' + cleanPhone,
-                        base,
-                        '+51' + base,
-                        '51' + base,
-                        'whatsapp:' + cleanPhone,
-                        'whatsapp:+' + base,
-                        'whatsapp:51' + base,
-                        'whatsapp:' + base
-                    ]);
-                    for (const fmt of formats) {
-                        const altRoutines = await searchRoutines(dbInner, fmt);
-                        if (altRoutines.length > 0) {
-                            routines = altRoutines;
-                            break;
-                        }
-                    }
+                const routine = await loadCurrentRoutine(dbInner, args.phone, memberData.phone, memberSnap.docs[0].id, memberData.name);
+                if (!routine) {
+                    return { found: false, message: 'No tienes una rutina activa asignada aún.' };
                 }
-
-                if (routines.length === 0) {
-                    return { found: false, message: 'No tienes una rutina asignada aún.' };
-                }
-
                 return {
                     found: true,
-                    count: routines.length,
-                    routines: routines,
-                    message: `Se encontraron ${routines.length} rutinas activas.`
+                    count: 1,
+                    routines: [routine],
+                    message: 'Se encontró tu rutina vigente.'
                 };
             } catch (e: any) {
                 console.error("❌ Error en get_student_routine:", e);
@@ -1085,6 +1037,25 @@ export async function executeTool(name: string, args: any) {
 }
 
 export async function processMessage(db: any, phone: string, messageText: string) {
+    // Resolve before history, memory writes or the LLM: previous answers are not a cache.
+    if (requestsRoutineLink(messageText)) {
+        return formatCurrentRoutineReply(await executeTool('get_student_routine', { phone }));
+    }
+    let routineContextResult: any = null;
+    const finalizeReply = async (content: string) => {
+        const reply = sanitizeAssistantReply(content);
+        // Follow-ups such as "pásamela otra vez" may be interpreted from history by the
+        // model. Never allow it to publish a routine (or an old month) without a fresh read.
+        if (/rutinas-robert\.web\.app/i.test(reply)) {
+            return formatCurrentRoutineReply(await executeTool('get_student_routine', { phone }));
+        }
+        // Preserve coaching, but never allow a personalized assignment claim without
+        // authoritative context in this turn (including missing/inactive/error results).
+        if (mentionsRoutine(reply) && !routineContextResult) {
+            return formatCurrentRoutineReply(await executeTool('get_student_routine', { phone }));
+        }
+        return reply;
+    };
     const OpenAI = require('openai');
     const adminInner = require('firebase-admin');
     if (!adminInner.apps.length) adminInner.initializeApp();
@@ -1498,6 +1469,15 @@ export async function processMessage(db: any, phone: string, messageText: string
         }
     }
 
+    if (mentionsRoutine(messageText) || messages.some((message: any) => mentionsRoutine(message.content) || /rutinas-robert\.web\.app/i.test(String(message.content || '')))) {
+        routineContextResult = await executeTool('get_student_routine', { phone });
+        // Remove previous assignment claims, not the client's reports/progress.
+        for (const message of messages) {
+            if (message.role === 'assistant' && (mentionsRoutine(message.content) || /rutinas-robert\.web\.app/i.test(String(message.content || '')))) {
+                message.content = '[Respuesta anterior de entrenamiento omitida: consultar la asignación vigente de este turno.]';
+            }
+        }
+    }
     messages.push({ role: 'user', content: messageText });
 
     // Detect first-time user (no previous messages in history)
@@ -1547,6 +1527,8 @@ export async function processMessage(db: any, phone: string, messageText: string
     - Teléfono del cliente: ${phone}. 
     - Info del cliente: ${customerContext}
     - Memoria Ãºtil del cliente: ${memoryContext}
+    - Consulta de rutina de ESTE turno (fuente autoritativa): ${routineContextResult ? JSON.stringify(routineContextResult) : 'Aún no consultada; usa get_student_routine antes de afirmar una asignación.'}
+    - El historial, los resúmenes de voz y la última rutina reportada NO determinan la rutina vigente. Si hay rutina vigente, usa exclusivamente su título y enlace actuales; no recuperes meses ni enlaces del historial. Si la consulta falla o no hay acceso/asignación, no entregues una rutina anterior. Conserva el acompañamiento, registro de progreso y orientación de seguridad cuando el cliente reporte entrenamiento o dolor.
 
     TU MISIÓN:
     1. Si te preguntan "¿Está abierto?" o sobre el horario, usa la hora actual (${currentTime}) y el día (${currentDay}) para responder con precisión.
@@ -1604,6 +1586,8 @@ export async function processMessage(db: any, phone: string, messageText: string
         let directToolReply = '';
         for (const toolCall of responseMessage.tool_calls) {
             const toolArgs = JSON.parse(toolCall.function.arguments || '{}');
+            // Identity is supplied by the backend, never by model-generated arguments.
+            if (['get_student_routine', 'get_student_diet'].includes(toolCall.function.name)) toolArgs.phone = phone;
             if (toolCall.function.name === 'generate_payment_link' && toolArgs.paymentType === 'class_booking' && !allowsClassBookingFromCurrentMessage) {
                 toolMessages.push({
                     tool_call_id: toolCall.id,
@@ -1646,23 +1630,9 @@ export async function processMessage(db: any, phone: string, messageText: string
                 directToolReply = functionResult.voucher;
             } else if (toolCall.function.name === 'get_payment_history' && functionResult?.found) {
                 directToolReply = functionResult.payments.join('\n\n');
-            } else if (toolCall.function.name === 'get_student_routine' && functionResult?.found) {
-                const routines = Array.isArray(functionResult.routines)
-                    ? functionResult.routines.filter((routine: any) => routine?.url)
-                    : [];
-                const latestRoutine = routines[0];
-
-                if (latestRoutine) {
-                    const routineTitle = String(latestRoutine.title || 'tu rutina personalizada').trim();
-                    directToolReply = `\u00a1Listo${clientFirstName ? `, ${clientFirstName}` : ''}! \ud83d\udcaa Tienes activa tu rutina *${routineTitle}*.
-
-M\u00edrala aqu\u00ed \ud83d\udc47
-${latestRoutine.url}
-
-Rev\u00edsala y dime qu\u00e9 ejercicio quieres que te explique.`;
-                }
-            } else if (toolCall.function.name === 'get_student_routine' && functionResult?.reason === 'membership_inactive') {
-                directToolReply = `${clientFirstName ? `${clientFirstName}, ` : ''}${functionResult.message} Si quieres, te ayudo a renovar ahora mismo. 💪`;
+            } else if (toolCall.function.name === 'get_student_routine') {
+                // Fail closed for missing membership/assignment and read errors as well.
+                return formatCurrentRoutineReply(functionResult);
             } else if (toolCall.function.name === 'get_student_diet' && functionResult?.reason === 'membership_inactive') {
                 directToolReply = `${clientFirstName ? `${clientFirstName}, ` : ''}${functionResult.message} Si quieres, te ayudo a renovar ahora mismo. 💪`;
             }
@@ -1685,8 +1655,8 @@ Rev\u00edsala y dime qu\u00e9 ejercicio quieres que te explique.`;
             ]
         });
 
-        return sanitizeAssistantReply(secondResponse.choices[0].message.content);
+        return finalizeReply(secondResponse.choices[0].message.content);
     }
 
-    return sanitizeAssistantReply(responseMessage.content);
+    return finalizeReply(responseMessage.content);
 }
