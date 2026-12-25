@@ -28,6 +28,7 @@ function normalizeClass(raw: Record<string, any>, id: string): ClassDoc {
         color: 'border-l-green-600', status: raw.status || 'active',
         publicBookingEnabled: raw.publicBookingEnabled === true,
         paymentInstructions: typeof raw.paymentInstructions === 'string' ? raw.paymentInstructions : '',
+        serviceType: raw.serviceType === 'personalized' ? 'personalized' : 'group',
     };
 }
 
@@ -86,7 +87,7 @@ export function ClassesPage() {
         () => Array.from({ length: 7 }, (_, index) => addDays(rangeStart, index)),
         [rangeStart.getTime()]
     );
-    const sourceClasses = usingDemoData ? demoClasses : classDocs;
+    const sourceClasses = (usingDemoData ? demoClasses : classDocs).filter((item) => item.serviceType !== 'personalized');
     const classes = sourceClasses
         .filter((item) => showInactive || item.status !== 'inactive')
         .sort((a, b) => a.day - b.day || a.time.localeCompare(b.time));
@@ -104,12 +105,13 @@ export function ClassesPage() {
 
     const pendingPayments = useMemo(() => bookings
         .filter((booking) => isPendingPayment(booking) && Boolean(booking.date))
-        .map((booking) => ({ booking, classItem: classDocs.find((item) => item.id === booking.classId) }))
+        .map((booking) => ({ booking, classItem: sourceClasses.find((item) => item.id === booking.classId) }))
         .filter((item): item is { booking: ReservationBooking & { date: string }; classItem: ClassDoc } => Boolean(item.classItem && item.booking.date))
         .sort((a, b) => `${a.booking.date}T${a.classItem.time}`.localeCompare(`${b.booking.date}T${b.classItem.time}`)),
-    [bookings, classDocs]);
+    [bookings, sourceClasses]);
 
-    const legacyCount = bookings.filter((booking) => !booking.date && isActiveBooking(booking)).length;
+    const groupClassIds = new Set(sourceClasses.map((item) => item.id));
+    const legacyCount = bookings.filter((booking) => groupClassIds.has(booking.classId) && !booking.date && isActiveBooking(booking)).length;
     const getOccurrenceBookings = (item: ClassDoc, date: string) => usingDemoData ? [] : (occurrenceBookingsMap.get(`${item.id}_${date}`) ?? []);
     const nextActiveDate = visibleDays.find((day) =>
         format(day, 'yyyy-MM-dd') >= todayKey && activeClasses.some((item) => item.day === weekdayIndex(day))
@@ -423,6 +425,6 @@ export function ClassesPage() {
                 }}
             />
             : <ClassAdminDialog key={selectedClass.id} classItem={selectedClass} occurrenceDate={selectedOccurrenceDate} readOnly={usingDemoData} onReservations={() => { setReservationEntry('card'); setShowReservations(true); }} onClose={closeEditor} />)}
-        {showCreateModal && <ClassAdminDialog onClose={() => setShowCreateModal(false)} />}
+        {showCreateModal && <ClassAdminDialog serviceType="group" onClose={() => setShowCreateModal(false)} />}
     </div>;
 }

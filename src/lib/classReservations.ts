@@ -1,6 +1,8 @@
 import { httpsCallable } from 'firebase/functions';
 import { functions } from './firebase';
 
+export type ClassServiceType = 'group' | 'personalized';
+
 export interface PublicScheduleClass {
     id: string;
     name: string;
@@ -11,8 +13,10 @@ export interface PublicScheduleClass {
     price: number;
     availableSpots: number;
     bookingOpen: boolean;
+    serviceType?: ClassServiceType;
 }
 export interface PublicSchedule {
+    whatsappPhone?: string;
     days: Array<{ date: string; classes: PublicScheduleClass[] }>;
 }
 export interface PaymentCollector {
@@ -28,7 +32,7 @@ export interface ClassPaymentSettings {
     hasPin: boolean;
 }
 export interface PublicSession {
-    classItem: { id: string; name: string; instructor: string; time: string; duration: number; capacity: number; price: number; paymentInstructions: string; paymentCollector?: PaymentCollector };
+    classItem: { id: string; name: string; instructor: string; time: string; duration: number; capacity: number; price: number; paymentInstructions: string; serviceType?: ClassServiceType; paymentCollector?: PaymentCollector };
     date: string;
     seats: { spotNumber: number; status: 'available' | 'pending' | 'reserved' | 'blocked' }[];
     bookingOpen: boolean;
@@ -55,6 +59,23 @@ export interface ClassPaymentVerification extends PublicReceipt {
     paymentMethod: string;
     operationCode: string;
     collectorName: string;
+}
+
+export function formatClassTimeRange(time: string, duration = 60): string {
+    const match = /^(\d{2}):(\d{2})$/.exec(time);
+    if (!match) return time;
+    const startMinutes = Number(match[1]) * 60 + Number(match[2]);
+    const endMinutes = startMinutes + duration;
+    const clock = (total: number) => {
+        const hours24 = Math.floor(total / 60) % 24;
+        const minutes = total % 60;
+        return { label: `${hours24 % 12 || 12}:${String(minutes).padStart(2, '0')}`, period: hours24 < 12 ? 'a. m.' : 'p. m.' };
+    };
+    const start = clock(startMinutes);
+    const end = clock(endMinutes);
+    return start.period === end.period
+        ? `${start.label} a ${end.label} ${end.period}`
+        : `${start.label} ${start.period} a ${end.label} ${end.period}`;
 }
 
 export async function reservationCall<T>(name: string, data: unknown): Promise<T> {

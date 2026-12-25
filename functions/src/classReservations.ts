@@ -6,6 +6,9 @@ type Data = Record<string, any>;
 type Context = functions.https.CallableContext;
 const DAY = 86400000;
 const MAX_CLASS_CAPACITY = 21;
+const PERSONALIZED_SERVICE = 'personalized';
+const GROUP_SERVICE = 'group';
+const PAYMENT_QUOTE_HOLD_MS = 15 * 60 * 1000;
 const ADMINS = ['admin@fitia.com', 'mysterrpj@gmail.com', 'prueba@test.com'];
 const messages: Record<string, string> = {
     'Use a valid Peruvian mobile phone.': 'Ingresa un celular peruano válido.',
@@ -127,15 +130,18 @@ function safeClassPaymentSettings(value: Data | undefined) {
 function paymentInstructions(value: Data) {
     return `Yape a ${value.collectorName}: ${String(value.yapePhone).slice(3)}`;
 }
+export function paymentSettingsDocument(serviceType: unknown): string {
+    return serviceType === PERSONALIZED_SERVICE ? 'personalizedPayment' : 'payment';
+}
 function storedMillis(value: any): number {
     if (value?.toMillis instanceof Function) return value.toMillis();
     if (value instanceof Date) return value.getTime();
     return typeof value === 'number' ? value : NaN;
 }
-export function validClassPaymentQuote(quote: Data, token: unknown, expected: {classId: string; date: string; spotNumber: number}, now = Date.now()): boolean {
+export function validClassPaymentQuote(quote: Data, token: unknown, expected: {classId: string; date: string; spotNumber: number; serviceType: string}, now = Date.now()): boolean {
     if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token) || typeof quote.quoteTokenHash !== 'string' ||
         !/^[a-f0-9]{64}$/.test(quote.quoteTokenHash) || quote.classId !== expected.classId || quote.date !== expected.date ||
-        quote.spotNumber !== expected.spotNumber || quote.consumedBy || storedMillis(quote.expiresAt) <= now ||
+        quote.spotNumber !== expected.spotNumber || quote.serviceType !== expected.serviceType || quote.consumedBy || storedMillis(quote.expiresAt) <= now ||
         typeof quote.amount !== 'number' || !Number.isFinite(quote.amount) || quote.amount < 0 || quote.amount > 100000 ||
         typeof quote.paymentInstructions !== 'string' || !quote.paymentInstructions.trim() || quote.paymentInstructions.length > 2000) return false;
     return timingSafeEqual(Buffer.from(hash(token), 'hex'), Buffer.from(quote.quoteTokenHash, 'hex'));
@@ -158,12 +164,22 @@ export function validateReservationDate(value: unknown, now = Date.now()): strin
     if (distance < 0 || distance > 30) return fail('invalid-argument', 'Date must be within the next 30 days.');
     return date;
 }
+export function validPersonalizedClassConfig(classData: Data): boolean {
+    return classData.serviceType === PERSONALIZED_SERVICE && classData.capacity === 5 && classData.price === 8;
+}
 export function reservationSession(classData: Data, date: string, publicOnly: boolean, now = Date.now()) {
     const capacity = classData.capacity;
-    const day = classData.dayIndex ?? classData.weekday ?? (Number(classData.day) - 1);
+    // Legacy day is 1-based (Monday = 1); dayIndex and weekday are 0-based.
+    const indexed = classData.dayIndex ?? classData.weekday;
+    const personalized = classData.serviceType === PERSONALIZED_SERVICE;
+    const legacyDay = Number(classData.day);
+    const index = personalized && typeof indexed === 'string' && /^[0-6]$/.test(indexed) ? Number(indexed) : indexed;
+    const day = index ?? (personalized && (classData.day === 0 || classData.day === '0') ? 0 : legacyDay - 1);
+    const time = personalized && typeof classData.time === 'string'
+        ? classData.time.replace(/^(\d):/, '0$1:') : classData.time;
     const weekday = (new Date(`${date}T12:00:00-05:00`).getUTCDay() + 6) % 7;
     if (classData.status !== 'active' || !Number.isInteger(capacity) || capacity < 1 || capacity > MAX_CLASS_CAPACITY ||
-        !Number.isInteger(day) || day !== weekday || !/^([01]\d|2[0-3]):[0-5]\d$/.test(classData.time || '')) {
+        !Number.isInteger(day) || day !== weekday || typeof time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
         return fail('failed-precondition', 'This class session is unavailable.');
     }
     if (publicOnly && (classData.publicBookingEnabled !== true || typeof classData.paymentInstructions !== 'string' ||
@@ -171,8 +187,8 @@ export function reservationSession(classData: Data, date: string, publicOnly: bo
         typeof classData.price !== 'number' || !Number.isFinite(classData.price) || classData.price < 0)) {
         return fail('failed-precondition', 'Public booking is not configured.');
     }
-    const startsAt = new Date(`${date}T${classData.time}:00-05:00`).getTime();
-    return { capacity, startsAt, bookingOpen: startsAt > now };
+    const startsAt = new Date(`${date}T${time}:00-05:00`).getTime();
+    return { capacity, time, startsAt, bookingOpen: startsAt > now };
 }
 export function reservationSeats(bookings: Data[], date: string, capacity: number) {
     const active = bookings.filter(b => !['cancelled', 'canceled'].includes(b.status) && (!b.date || b.date === date));
@@ -211,12 +227,13 @@ export function buildPublicClassSchedule(classes: Data[], bookings: Data[], now 
                     id: String(classData.id || ''),
                     name: String(classData.name || 'Clase grupal'),
                     instructor: String(classData.instructor || 'Por definir'),
-                    time: String(classData.time || ''),
+                    time: session.time,
                     duration: Number(classData.duration) || 60,
                     capacity: session.capacity,
                     price: Number(classData.price),
                     availableSpots,
-                    bookingOpen: session.bookingOpen && availableSpots > 0
+                    bookingOpen: session.bookingOpen && availableSpots > 0,
+                    serviceType: classData.serviceType === PERSONALIZED_SERVICE ? PERSONALIZED_SERVICE : GROUP_SERVICE
                 });
             } catch {
                 // Invalid, inactive or non-public class configurations never reach the public schedule.
@@ -236,15 +253,15 @@ function requireAdmin(context: Context) {
         fail('permission-denied', 'Verified administrator access required.');
     }
 }
-export const getClassPaymentSettingsHandler = async (_input: Data, context: Context) => {
+export const getClassPaymentSettingsHandler = async (input: Data, context: Context) => {
     requireAdmin(context);
-    const snapshot = await db().collection('classBookingSettings').doc('payment').get();
+    const snapshot = await db().collection('classBookingSettings').doc(paymentSettingsDocument(input?.serviceType)).get();
     return safeClassPaymentSettings(snapshot.data());
 };
 export const updateClassPaymentSettingsHandler = async (input: Data, context: Context) => {
     requireAdmin(context);
     const store = db();
-    const ref = store.collection('classBookingSettings').doc('payment');
+    const ref = store.collection('classBookingSettings').doc(paymentSettingsDocument(input?.serviceType));
     const result = await store.runTransaction(async tx => {
         const snapshot = await tx.get(ref);
         const settings = { ...validateClassPaymentSettings(input, snapshot.data() || {}), settingsGeneration: randomBytes(16).toString('hex') };
@@ -287,22 +304,51 @@ async function classBookings(tx: FirebaseFirestore.Transaction, store: FirebaseF
 // Handlers are plain async functions so index.ts can declare them with the
 // `export const x = functions.https.onCall(...)` shape that firebase-tools discovers
 // during deploy. Re-exporting wrappers directly is not detected by the CLI.
-export const getPublicClassScheduleHandler = async (_input: Data, context: Context) => {
+// Optional convenience only: never grant membership privileges or require a match to book.
+export async function lookupPersonalTrainingMemberHandler(input: Data, context: Context, store = db()) {
+    const dni = text(input?.dni, 'DNI', 8, 8);
+    if (!/^\d{8}$/.test(dni)) return fail('invalid-argument', 'Invalid DNI.');
+    // Only a verified Firebase phone claim can stand in for a missing WhatsApp.
+    const phone = normalizeReservationPhone(input?.phone || context.auth?.token.phone_number);
+    const scope = 'personalTrainingAutofill';
+    const specs = [...rateSpec(context, scope, 30, phone), { key: hash(`${scope}:dni:${dni}`), limit: 5 }];
+    // Commit attempts before the lookup, including misses. Separate from booking quotas.
+    await store.runTransaction(async tx => {
+        const rates = await readRates(tx, store, specs);
+        rates.forEach(r => tx.set(r.ref, r.value));
+    });
+    const matches = await store.collection('members').where('dni', '==', dni)
+        .select('phone', 'name').limit(2).get();
+    const miss = { matched: false } as const;
+    if (matches.size !== 1) return miss;
+    const member = matches.docs[0].data();
+    // Treat broken legacy records just like unknown or mismatched credentials.
+    try {
+        if (normalizeReservationPhone(member.phone) !== phone) return miss;
+        return { matched: true, name: text(member.name, 'name', 2, 100), phone: phone.slice(3) } as const;
+    } catch { return miss; }
+}
+
+export const getPublicClassScheduleHandler = async (input: Data, context: Context) => {
     await throttle(context, 'schedule', 7200);
-    const store = db();
-    const now = Date.now();
+    return loadPublicClassSchedule(input, db());
+};
+export const loadPublicClassSchedule = async (input: Data, store: FirebaseFirestore.Firestore, now = Date.now()) => {
+    const requestedService = input?.serviceType === PERSONALIZED_SERVICE ? PERSONALIZED_SERVICE : GROUP_SERVICE;
     const [classesSnapshot, paymentSnapshot] = await Promise.all([
         store.collection('classes').select(
             'name', 'instructor', 'time', 'duration', 'capacity', 'price', 'status',
-            'publicBookingEnabled', 'paymentInstructions', 'dayIndex', 'weekday', 'day'
+            'publicBookingEnabled', 'paymentInstructions', 'dayIndex', 'weekday', 'day', 'serviceType'
         ).get(),
-        store.collection('classBookingSettings').doc('payment').get()
+        store.collection('classBookingSettings').doc(paymentSettingsDocument(requestedService)).get()
     ]);
     const payment = paymentSnapshot.data();
     const configured = isClassPaymentConfigured(payment);
     const classes = classesSnapshot.docs
         .map(classDoc => ({ ...classDoc.data(), ...(configured ? { paymentInstructions: paymentInstructions(payment!) } : {}), id: classDoc.id } as Data))
-        .filter(classData => classData.status === 'active' && classData.publicBookingEnabled === true);
+        .filter(classData => classData.status === 'active' && classData.publicBookingEnabled === true)
+        .filter(classData => (classData.serviceType === PERSONALIZED_SERVICE ? PERSONALIZED_SERVICE : GROUP_SERVICE) === requestedService)
+        .filter(classData => requestedService !== PERSONALIZED_SERVICE || (configured && validPersonalizedClassConfig(classData)));
     const bookingSnapshots = await Promise.all(classes.map(classData =>
         store.collection('bookings')
             .where('classId', '==', classData.id)
@@ -315,7 +361,9 @@ export const getPublicClassScheduleHandler = async (_input: Data, context: Conte
     }
     const bookings = bookingSnapshots.flatMap(snapshot =>
         snapshot.docs.map(bookingDoc => ({ ...bookingDoc.data(), id: bookingDoc.id } as Data)));
-    return buildPublicClassSchedule(classes, bookings, now);
+    const schedule = buildPublicClassSchedule(classes, bookings, now);
+    if (requestedService !== PERSONALIZED_SERVICE || !configured || payment!.whatsappPhone === '+51907935299') return schedule;
+    return { ...schedule, whatsappPhone: payment!.whatsappPhone };
 };
 export const getPublicClassSessionHandler = async (input: Data, context: Context) => {
     // The public page refreshes availability every 30s, and every alumna in the gym can share a
@@ -323,19 +371,25 @@ export const getPublicClassSessionHandler = async (input: Data, context: Context
     await throttle(context, 'read', 7200);
     const classId = id(input?.classId, 'classId');
     const date = validateReservationDate(input?.date);
+    const requestedService = input?.serviceType === PERSONALIZED_SERVICE ? PERSONALIZED_SERVICE : GROUP_SERVICE;
     const store = db();
     return store.runTransaction(async tx => {
         const snapshot = await tx.get(store.collection('classes').doc(classId));
         if (!snapshot.exists) return fail('not-found', 'Class not found.');
-        const paymentSnapshot = await tx.get(store.collection('classBookingSettings').doc('payment'));
+        const paymentSnapshot = await tx.get(store.collection('classBookingSettings').doc(paymentSettingsDocument(requestedService)));
         const payment = paymentSnapshot.data();
         const configured = isClassPaymentConfigured(payment);
+        if (requestedService === PERSONALIZED_SERVICE && !configured) return fail('failed-precondition', 'Payment verification is not configured.');
         const c: Data = { ...snapshot.data()!, ...(configured ? { paymentInstructions: paymentInstructions(payment!) } : {}) };
+        const actualService = c.serviceType === PERSONALIZED_SERVICE ? PERSONALIZED_SERVICE : GROUP_SERVICE;
+        if (actualService !== requestedService) return fail('not-found', 'Class not found.');
+        if (actualService === PERSONALIZED_SERVICE && !validPersonalizedClassConfig(c)) return fail('failed-precondition', 'This class session is unavailable.');
         const session = reservationSession(c, date, true);
         const bookings = await classBookings(tx, store, classId);
         const seats = reservationSeats(bookings, date, session.capacity);
-        return { classItem: { id: classId, name: String(c.name || ''), instructor: String(c.instructor || ''), time: c.time,
+        return { classItem: { id: classId, name: String(c.name || ''), instructor: String(c.instructor || ''), time: session.time,
             duration: Number(c.duration) || 60, capacity: session.capacity, price: c.price, paymentInstructions: c.paymentInstructions,
+            serviceType: actualService,
             ...(configured ? { paymentCollector: { name: payment!.collectorName, yapePhone: payment!.yapePhone } } : {}) },
         date, seats, bookingOpen: session.bookingOpen && seats.some(s => s.status === 'available') };
     });
@@ -348,17 +402,21 @@ export const createClassPaymentQuoteHandler = async (input: Data, context: Conte
     if (!Number.isInteger(spotNumber) || spotNumber < 1 || spotNumber > MAX_CLASS_CAPACITY) {
         return fail('invalid-argument', 'Invalid spotNumber.');
     }
-    const quoteId = randomBytes(24).toString('hex');
+    const quoteId = hash(`payment-quote:${classId}:${date}:${spotNumber}`);
     const quoteToken = randomBytes(32).toString('hex');
     const now = Date.now();
     const store = db();
     return store.runTransaction(async tx => {
         const classSnapshot = await tx.get(store.collection('classes').doc(classId));
         if (!classSnapshot.exists) return fail('not-found', 'Class not found.');
-        const paymentSnapshot = await tx.get(store.collection('classBookingSettings').doc('payment'));
+        const storedClass = classSnapshot.data()!;
+        const serviceType = storedClass.serviceType === PERSONALIZED_SERVICE ? PERSONALIZED_SERVICE : GROUP_SERVICE;
+        const paymentSnapshot = await tx.get(store.collection('classBookingSettings').doc(paymentSettingsDocument(serviceType)));
         const payment = paymentSnapshot.data();
         const configured = isClassPaymentConfigured(payment);
-        const classData: Data = { ...classSnapshot.data()!, ...(configured ? { paymentInstructions: paymentInstructions(payment!) } : {}) };
+        if (serviceType === PERSONALIZED_SERVICE && !configured) return fail('failed-precondition', 'Payment verification is not configured.');
+        const classData: Data = { ...storedClass, ...(configured ? { paymentInstructions: paymentInstructions(payment!) } : {}) };
+        if (serviceType === PERSONALIZED_SERVICE && !validPersonalizedClassConfig(classData)) return fail('failed-precondition', 'This class session is unavailable.');
         const session = reservationSession(classData, date, true, now);
         if (!session.bookingOpen) return fail('failed-precondition', 'The class has already started.');
         if (spotNumber > session.capacity) return fail('invalid-argument', 'Seat exceeds capacity.');
@@ -366,27 +424,40 @@ export const createClassPaymentQuoteHandler = async (input: Data, context: Conte
         if (reservationSeats(bookings, date, session.capacity)[spotNumber - 1].status !== 'available') {
             return fail('already-exists', 'Seat unavailable.');
         }
-        // Payment may already be irreversible when create is retried, so its immutable destination remains valid until class start.
-        const expiresAt = session.startsAt;
-        const quote: Data = { classId, date, spotNumber, amount: classData.price,
+        // A deterministic short-lived quote acts as a payment hold, so two people are never told to pay for the same spot.
+        const quoteRef = store.collection('classPaymentQuotes').doc(quoteId);
+        const existingQuote = await tx.get(quoteRef);
+        if (existingQuote.exists) {
+            const old = existingQuote.data()!;
+            if (!old.consumedBy && storedMillis(old.expiresAt) > now) return fail('already-exists', 'Seat unavailable.');
+        }
+        const expiresAt = Math.min(session.startsAt, now + PAYMENT_QUOTE_HOLD_MS);
+        const quote: Data = { classId, date, spotNumber, serviceType, amount: classData.price,
             paymentInstructions: classData.paymentInstructions, quoteTokenHash: hash(quoteToken),
             expiresAt: admin.firestore.Timestamp.fromMillis(expiresAt), createdAt: stamp() };
         if (configured) Object.assign(quote, { collectorName: payment!.collectorName, yapePhone: payment!.yapePhone,
             whatsappPhone: payment!.whatsappPhone, paymentPinHash: payment!.pinHash, paymentPinSalt: payment!.pinSalt,
             paymentSettingsGeneration: classPaymentSettingsGeneration(payment!) });
-        tx.create(store.collection('classPaymentQuotes').doc(quoteId), quote);
+        tx.set(quoteRef, quote);
         return { quoteId, quoteToken, amount: quote.amount, paymentInstructions: quote.paymentInstructions,
-            ...(configured ? { paymentCollector: { name: payment!.collectorName, yapePhone: payment!.yapePhone } } : {}) };
+            expiresAt, ...(configured ? { paymentCollector: { name: payment!.collectorName, yapePhone: payment!.yapePhone } } : {}) };
     });
 };
 function publicPayload(input: Data) {
+    const serviceType = input?.serviceType === PERSONALIZED_SERVICE ? PERSONALIZED_SERVICE : GROUP_SERVICE;
     const paymentMethod = input?.paymentMethod;
     if (paymentMethod !== 'Yape') return fail('invalid-argument', 'Public class payments require Yape.');
     const operationCode = text(input?.operationCode, 'operationCode', 4, 40).toUpperCase();
     if (!/^[A-Z0-9-]+$/.test(operationCode)) return fail('invalid-argument', 'Invalid operation code.');
-    return { classId: id(input?.classId, 'classId'), date: validateReservationDate(input?.date), spotNumber: input?.spotNumber,
-        name: text(input?.name, 'name', 2, 100), phone: normalizeReservationPhone(input?.phone), paymentMethod, operationCode,
-        quoteId: typeof input?.quoteId === 'string' ? input.quoteId : '', quoteToken: typeof input?.quoteToken === 'string' ? input.quoteToken : '' };
+    const shared = { classId: id(input?.classId, 'classId'), date: validateReservationDate(input?.date), spotNumber: input?.spotNumber,
+        name: text(input?.name, 'name', 2, 100), phone: normalizeReservationPhone(input?.phone), serviceType,
+        paymentMethod, operationCode, quoteId: typeof input?.quoteId === 'string' ? input.quoteId : '',
+        quoteToken: typeof input?.quoteToken === 'string' ? input.quoteToken : '' };
+    if (serviceType !== PERSONALIZED_SERVICE) return shared;
+    const dni = text(input?.dni, 'DNI', 8, 8);
+    if (!/^\d{8}$/.test(dni)) return fail('invalid-argument', 'Invalid DNI.');
+    const objective = text(input?.objective, 'objective', 2, 80);
+    return { ...shared, dni, objective };
 }
 function bookingNotification(b: Data) {
     return { memberName: b.memberName || '', className: b.className || '', date: b.date, time: b.time || '',
@@ -423,10 +494,12 @@ async function createReservation(input: Data, context: Context, isPublic: boolea
                 ...(prior.verifierToken ? { verifierToken: prior.verifierToken, whatsappPhone: prior.whatsappPhone,
                     collectorName: prior.collectorName } : {}) };
         }
-        const paymentDoc = isPublic ? await tx.get(store.collection('classBookingSettings').doc('payment')) : null;
+        const paymentDoc = isPublic ? await tx.get(store.collection('classBookingSettings').doc(paymentSettingsDocument(p.serviceType))) : null;
         const payment = paymentDoc?.data();
+        const personalizedPublic = isPublic && p.serviceType === PERSONALIZED_SERVICE;
         const currentPaymentConfigured = isPublic && isClassPaymentConfigured(payment);
         const quoteSupplied = isPublic && (!!p.quoteId || !!p.quoteToken);
+        if (personalizedPublic && !currentPaymentConfigured) return fail('failed-precondition', 'Payment verification is not configured.');
         let quoteRef: FirebaseFirestore.DocumentReference | null = null;
         let quote: Data | undefined;
         if (currentPaymentConfigured || quoteSupplied) {
@@ -437,7 +510,7 @@ async function createReservation(input: Data, context: Context, isPublic: boolea
             const quoteSnapshot = await tx.get(quoteRef);
             quote = quoteSnapshot.data();
             if (!quote || !validClassPaymentQuote(quote, p.quoteToken,
-                { classId: p.classId, date: p.date, spotNumber: p.spotNumber }, createdMillis)) {
+                { classId: p.classId, date: p.date, spotNumber: p.spotNumber, serviceType: p.serviceType }, createdMillis)) {
                 return fail('failed-precondition', 'Payment quote changed or expired.');
             }
         }
@@ -446,6 +519,9 @@ async function createReservation(input: Data, context: Context, isPublic: boolea
         const classDoc = await tx.get(classRef);
         if (!classDoc.exists) return fail('not-found', 'Class not found.');
         const classData = classDoc.data()!;
+        const actualService = classData.serviceType === PERSONALIZED_SERVICE ? PERSONALIZED_SERVICE : GROUP_SERVICE;
+        if (isPublic && actualService !== p.serviceType) return fail('not-found', 'Class not found.');
+        if (personalizedPublic && !validPersonalizedClassConfig(classData)) return fail('failed-precondition', 'This class session is unavailable.');
         const c: Data = { ...classData, ...(currentPaymentConfigured ? { paymentInstructions: paymentInstructions(payment!) } : {}) };
         const session = reservationSession(c, p.date, isPublic);
         if (!session.bookingOpen) return fail('failed-precondition', 'The class has already started.');
@@ -484,12 +560,16 @@ async function createReservation(input: Data, context: Context, isPublic: boolea
         const bookingRef = store.collection('bookings').doc(bookingId);
         const existing = await tx.get(bookingRef);
         if (existing.exists && existing.data()!.status !== 'cancelled') return fail('already-exists', 'Seat unavailable.');
-        const claimIds = [hash(`${p.classId}:${p.date}:phone:${p.phone}`), ...Array.from(memberIds).map(m => hash(`${p.classId}:${p.date}:member:${m}`))];
+        const claimIds = [
+            hash(`${p.classId}:${p.date}:phone:${p.phone}`),
+            ...Array.from(memberIds).map(m => hash(`${p.classId}:${p.date}:member:${m}`)),
+            ...(personalizedPublic ? [hash(`${p.classId}:${p.date}:dni:${p.dni}`)] : []),
+        ];
         for (const claimId of claimIds) {
             const claim = await tx.get(store.collection('classBookingClaims').doc(claimId));
             if (claim.exists) return fail('already-exists', 'This person already has a reservation.');
         }
-        const operationRef = isPublic ? store.collection('classReservationOperations').doc(hash(`${p.paymentMethod}:${p.operationCode}`)) : null;
+        const operationRef = isPublic && p.operationCode ? store.collection('classReservationOperations').doc(hash(`${p.paymentMethod}:${p.operationCode}`)) : null;
         if (operationRef && (await tx.get(operationRef)).exists) return fail('already-exists', 'Payment operation already submitted.');
         const paymentStatus = isPublic ? 'pending' : (input.paymentStatus || 'pending');
         if (!['pending', 'paid', 'membership'].includes(paymentStatus)) return fail('invalid-argument', 'Invalid paymentStatus.');
@@ -497,13 +577,14 @@ async function createReservation(input: Data, context: Context, isPublic: boolea
         if (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0 || amount > 100000) return fail('invalid-argument', 'Invalid amount.');
         const booking: Data = { classId: p.classId, date: p.date, spotNumber: p.spotNumber, memberName: p.name, phone: p.phone,
             normalizedPhone: p.phone, memberId: p.memberId || Array.from(memberIds)[0] || `external-${p.phone.slice(1)}`,
-            className: String(c.name || ''), time: c.time, startsAt: admin.firestore.Timestamp.fromMillis(session.startsAt),
+            className: String(c.name || ''), time: session.time, startsAt: admin.firestore.Timestamp.fromMillis(session.startsAt),
             status: isPublic ? 'pending' : 'confirmed', paymentStatus, paymentMethod: isPublic ? p.paymentMethod : text(input.paymentMethod || 'Manual', 'paymentMethod', 1, 50),
-            amount, checkedIn: false, generation, claimIds, source: isPublic ? 'public' : 'admin',
+            amount, checkedIn: false, generation, claimIds, source: isPublic ? 'public' : 'admin', serviceType: actualService,
+            ...(personalizedPublic ? { dni: p.dni, objective: p.objective } : {}),
             createdAt: stamp(), updatedAt: stamp(), createdBy: isPublic ? 'public' : context.auth!.uid };
         if (isPublic) {
             booking.accessTokenHash = hash(token);
-            booking.operationCode = p.operationCode;
+            if (p.operationCode) booking.operationCode = p.operationCode;
             if (quote) {
                 booking.quoteId = quoteRef!.id;
                 booking.paymentInstructions = quote.paymentInstructions;
@@ -619,6 +700,11 @@ export const confirmClassPaymentByPinHandler = async (input: Data, context: Cont
     }
     return { bookingId, status: 'confirmed', paymentStatus: 'paid' };
 };
+export function canCancelPublicReservation(b: Data, now = Date.now()) {
+    const personalized = b.serviceType === PERSONALIZED_SERVICE && b.source === 'public';
+    return !b.checkedIn && storedMillis(b.startsAt) > now &&
+        (b.status === 'pending' || (personalized && b.status === 'confirmed'));
+}
 async function ownReservation(input: Data, context: Context, cancel: boolean) {
     await throttle(context, 'own', 3600);
     const bookingId = id(input?.bookingId, 'bookingId');
@@ -629,8 +715,8 @@ async function ownReservation(input: Data, context: Context, cancel: boolean) {
         const b = snap.data();
         if (!b || !validReservationToken(b, input?.accessToken)) return fail('permission-denied', 'Invalid reservation credentials.');
         if (cancel && b.status !== 'cancelled') {
-            if (b.status !== 'pending' || !b.startsAt?.toMillis || b.startsAt.toMillis() <= Date.now()) {
-                return fail('failed-precondition', 'Only pending reservations may be cancelled before class starts.');
+            if (!canCancelPublicReservation(b)) {
+                return fail('failed-precondition', b.serviceType === PERSONALIZED_SERVICE ? 'This class session is unavailable.' : 'Only pending reservations may be cancelled before class starts.');
             }
             await cancelBooking(tx, store, ref, b, 'public');
             b.status = 'cancelled';

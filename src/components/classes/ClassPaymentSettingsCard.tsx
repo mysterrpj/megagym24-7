@@ -11,7 +11,8 @@ function displayPhone(value: string) {
     return digits.length === 9 ? `${digits.slice(0, 3)} ${digits.slice(3, 6)} ${digits.slice(6)}` : value;
 }
 
-export function ClassPaymentSettingsCard() {
+export function ClassPaymentSettingsCard({ serviceType = 'group' }: { serviceType?: 'group' | 'personalized' }) {
+    const personalized = serviceType === 'personalized';
     const [settings, setSettings] = useState<ClassPaymentSettings | null>(null);
     const [open, setOpen] = useState(false);
     const [loading, setLoading] = useState(true);
@@ -28,13 +29,13 @@ export function ClassPaymentSettingsCard() {
         setLoading(true);
         setError('');
         try {
-            setSettings(await reservationCall<ClassPaymentSettings>('getClassPaymentSettings', {}));
+            setSettings(await reservationCall<ClassPaymentSettings>('getClassPaymentSettings', { serviceType }));
         } catch (cause) {
             setError(reservationError(cause));
         } finally {
             setLoading(false);
         }
-    }, []);
+    }, [serviceType]);
 
     useEffect(() => { void load(); }, [load]);
 
@@ -61,6 +62,7 @@ export function ClassPaymentSettingsCard() {
                 yapePhone: yapePhone.trim(),
                 whatsappPhone: sameNumber ? yapePhone.trim() : whatsappPhone.trim(),
                 sameNumber,
+                serviceType,
                 ...(pin ? { pin } : {}),
             });
             setSettings(next);
@@ -80,7 +82,7 @@ export function ClassPaymentSettingsCard() {
                     <div className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg ${settings?.configured ? 'bg-emerald-400/10 text-emerald-300' : 'bg-amber-400/10 text-amber-300'}`}><WalletCards className="h-4 w-4" /></div>
                     <div className="min-w-0">
                         <div className="flex min-w-0 items-center gap-1.5">
-                            <p className="shrink-0 text-[9px] font-bold uppercase tracking-[0.14em] text-neutral-600">Turno</p>
+                            <p className="shrink-0 text-[9px] font-bold uppercase tracking-[0.14em] text-neutral-600">{personalized ? 'Personalizado' : 'Clases'}</p>
                             <h2 id="payment-owner-title" className="truncate text-sm font-semibold text-white">{loading ? 'Consultando…' : settings?.configured ? settings.collectorName : 'Sin configurar'}</h2>
                         </div>
                         {!loading && settings?.configured && <p className="mt-0.5 truncate text-[10px] text-neutral-500">Yape {displayPhone(settings.yapePhone)} · WhatsApp {displayPhone(settings.whatsappPhone)}</p>}
@@ -89,6 +91,12 @@ export function ClassPaymentSettingsCard() {
                 </div>
                 <Button type="button" variant="outline" size="icon" disabled={loading} onClick={openEditor} aria-label={settings?.configured ? 'Cambiar responsable' : 'Configurar cobros'} className="h-9 w-9 shrink-0 border-neutral-700 bg-neutral-800"><Pencil className="h-4 w-4" /><span className="sr-only">{settings?.configured ? 'Cambiar responsable' : 'Configurar cobros'}</span></Button>
             </div>
+            {personalized && !loading && settings?.configured === false && (
+                <div role="status" className="flex flex-col gap-3 border-t border-amber-400/20 bg-amber-400/10 p-4 sm:flex-row sm:items-center sm:justify-between">
+                    <p className="text-sm text-amber-100">Los horarios públicos permanecerán ocultos hasta que configures al responsable de cobros por Yape.</p>
+                    <Button type="button" onClick={openEditor} className="shrink-0 bg-amber-300 font-semibold text-neutral-950 hover:bg-amber-200">Configurar Yape ahora</Button>
+                </div>
+            )}
             {error && !open && <p role="alert" className="border-t border-rose-400/15 bg-rose-400/5 px-4 py-2 text-xs text-rose-300">{error}</p>}
         </section>
 
@@ -97,7 +105,7 @@ export function ClassPaymentSettingsCard() {
                 <Dialog.Overlay className="fixed inset-0 z-50 bg-black/75" />
                 <Dialog.Content className="fixed left-1/2 top-1/2 z-50 max-h-[calc(100dvh-1rem)] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border border-white/10 bg-neutral-900 p-5 text-white shadow-2xl focus:outline-none sm:p-6">
                     <div className="flex items-start justify-between gap-4">
-                        <div><Dialog.Title className="text-xl font-bold">Responsable de cobros</Dialog.Title><Dialog.Description className="mt-1 text-sm leading-5 text-neutral-400">Estos datos se guardan en cada reserva nueva. Las pendientes conservan al responsable anterior.</Dialog.Description></div>
+                        <div><Dialog.Title className="text-xl font-bold">Responsable de cobros{personalized ? ' · Entrenamiento personalizado' : ''}</Dialog.Title><Dialog.Description className="mt-1 text-sm leading-5 text-neutral-400">Estos datos son {personalized ? 'exclusivos de entrenamiento personalizado' : 'para clases grupales'} y se guardan en cada reserva nueva. Las pendientes conservan al responsable anterior.</Dialog.Description></div>
                         <Dialog.Close disabled={saving} aria-label="Cerrar" className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-neutral-400 hover:bg-white/5"><X className="h-5 w-5" /></Dialog.Close>
                     </div>
 

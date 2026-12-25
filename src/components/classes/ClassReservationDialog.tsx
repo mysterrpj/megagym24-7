@@ -49,6 +49,9 @@ export interface ReservationBooking {
     checkedIn?: boolean;
     operationCode?: string;
     source?: string;
+    serviceType?: 'group' | 'personalized';
+    dni?: string;
+    objective?: string;
 }
 
 interface ClassReservationDialogProps {
@@ -431,6 +434,11 @@ export function ClassReservationDialog({
                                             <p className="mt-1 font-semibold text-white">{selectedBooking.paymentMethod || 'No indicado'}</p>
                                         </div>
                                     </div>
+                                    {selectedBooking.serviceType === 'personalized' && <div className="mt-4 grid gap-3 border-t border-white/10 pt-4 text-sm sm:grid-cols-2">
+                                        <div><p className="text-xs text-neutral-500">DNI</p><p className="mt-1 font-semibold text-white">{selectedBooking.dni || 'No registrado'}</p></div>
+                                        <div><p className="text-xs text-neutral-500">Objetivo</p><p className="mt-1 font-semibold text-white">{selectedBooking.objective || 'No registrado'}</p></div>
+                                    </div>}
+
                                 </div>
 
                                 {selectedBooking.operationCode && (

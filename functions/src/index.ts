@@ -6,7 +6,9 @@ import {
     getPublicClassScheduleHandler,
     getPublicClassSessionHandler,
     createPublicClassReservationHandler,
+import { notifyPersonalTrainingPayment } from './personalTrainingConfirmation';
     getPublicClassReservationHandler,
+    lookupPersonalTrainingMemberHandler,
     cancelPublicClassReservationHandler,
     adminClassReservationHandler,
     getClassPaymentSettingsHandler,
@@ -32,6 +34,7 @@ export const getPublicClassSchedule = functions.https.onCall((input: any, contex
 export const getPublicClassSession = functions.https.onCall((input: any, context: any) => getPublicClassSessionHandler(input, context));
 export const createPublicClassReservation = functions.https.onCall((input: any, context: any) => createPublicClassReservationHandler(input, context));
 export const getPublicClassReservation = functions.https.onCall((input: any, context: any) => getPublicClassReservationHandler(input, context));
+export const lookupPersonalTrainingMember = functions.https.onCall((input, context) => lookupPersonalTrainingMemberHandler(input, context));
 export const cancelPublicClassReservation = functions.https.onCall((input: any, context: any) => cancelPublicClassReservationHandler(input, context));
 export const adminClassReservation = functions.https.onCall((input: any, context: any) => adminClassReservationHandler(input, context));
 export const getClassPaymentSettings = functions.https.onCall((input: any, context: any) => getClassPaymentSettingsHandler(input, context));
@@ -42,6 +45,12 @@ export const createClassPaymentQuote = functions.https.onCall((input: any, conte
 
 const admin = require('firebase-admin');
 if (!admin.apps.length) {
+export const onPersonalTrainingPaymentConfirmed = functions.runWith({ failurePolicy: true })
+    .firestore.document('bookings/{bookingId}').onUpdate((change) => {
+        if (process.env.FUNCTIONS_EMULATOR === 'true' || process.env.FIRESTORE_EMULATOR_HOST) return;
+        return notifyPersonalTrainingPayment(admin.firestore(), change.after.ref, change.before.data(), change.after.data(),
+            () => require('twilio')(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN));
+    });
     admin.initializeApp();
 }
 

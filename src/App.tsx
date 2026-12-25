@@ -19,6 +19,8 @@ import { PublicClassSchedulePage } from '@/pages/PublicClassSchedulePage';
 import { PublicClassReservationPage } from '@/pages/PublicClassReservationPage';
 import { PublicClassPaymentVerificationPage } from '@/pages/PublicClassPaymentVerificationPage';
 
+import { PublicPersonalTrainingPage } from '@/pages/PublicPersonalTrainingPage';
+import { PersonalTrainingPage } from '@/pages/dashboard/PersonalTrainingPage';
 import { RequireAdmin, RequireAuth } from '@/lib/auth';
 import { MemberDashboard } from '@/pages/MemberDashboard';
 
@@ -34,6 +36,7 @@ function App() {
                 <Route path="/reservar/clase/:classId" element={<PublicClassReservationPage />} />
                 <Route path="/confirmar-pago/:bookingId" element={<PublicClassPaymentVerificationPage />} />
 
+                <Route path="/entrenamiento-personalizado" element={<PublicPersonalTrainingPage />} />
                 {/* Member Routes */}
                 <Route element={<RequireAuth />}>
                     <Route path="/member-dashboard" element={<MemberDashboard />} />
@@ -49,6 +52,7 @@ function App() {
                         <Route path="classes" element={<ClassesPage />} />
                         <Route path="payments" element={<PaymentsPage />} />
                         <Route path="access" element={<AccessPage />} />
+                        <Route path="personal-training" element={<PersonalTrainingPage />} />
                         <Route path="settings" element={<SettingsPage />} />
                     </Route>
                 </Route>

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { MessageSquare, Users, CreditCard, Calendar, Settings, LayoutDashboard, LogOut, DoorOpen, X } from 'lucide-react';
+import { MessageSquare, Users, CreditCard, Calendar, Settings, LayoutDashboard, LogOut, DoorOpen, Dumbbell, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { signOut } from 'firebase/auth';
 import { auth } from '@/lib/firebase';
@@ -10,7 +10,8 @@ const sidebarItems = [
     { icon: MessageSquare, label: 'Mensajes', href: '/dashboard/messages' },
     { icon: Users, label: 'Miembros', href: '/dashboard/members' },
     { icon: CreditCard, label: 'Membresías', href: '/dashboard/memberships' },
-    { icon: Calendar, label: 'Clases', href: '/dashboard/classes' },
+    { icon: Calendar, label: 'Clases grupales', href: '/dashboard/classes' },
+    { icon: Dumbbell, label: 'Entrenamiento personalizado', href: '/dashboard/personal-training' },
     { icon: LayoutDashboard, label: 'Pagos', href: '/dashboard/payments' },
     { icon: DoorOpen, label: 'Accesos', href: '/dashboard/access' },
     { icon: Settings, label: 'Configuración', href: '/dashboard/settings' },

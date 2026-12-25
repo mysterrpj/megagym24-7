@@ -77,11 +77,30 @@ test('public schedule uses Lima calendar days and exposes only safe availability
     assert.equal(schedule.days[0].classes.length, 1);
     assert.deepEqual(schedule.days[0].classes[0], {
         id: 'fullbody', name: 'FULLBODY', instructor: 'LIZ PIA', time: '18:30', duration: 60,
-        capacity: 21, price: 6, availableSpots: 19, bookingOpen: true
+        capacity: 21, price: 6, availableSpots: 19, bookingOpen: true, serviceType: 'group'
     });
     assert.equal(JSON.stringify(schedule).includes('999999999'), false);
     assert.equal(JSON.stringify(schedule).includes('SECRET'), false);
     assert.equal(JSON.stringify(schedule).includes('Legacy Secret'), false);
+});
+test('personalized configuration requires exactly five spots and price eight', () => {
+    assert.equal(api.validPersonalizedClassConfig({ serviceType: 'personalized', capacity: 5, price: 8 }), true);
+    for (const invalid of [
+        { serviceType: 'group', capacity: 5, price: 8 },
+        { serviceType: 'personalized', capacity: 4, price: 8 },
+        { serviceType: 'personalized', capacity: 5, price: 7.99 },
+        { serviceType: 'personalized', capacity: '5', price: 8 },
+    ]) assert.equal(api.validPersonalizedClassConfig(invalid), false);
+});
+test('personalized schedule preserves its independent type, five spots and fixed price', () => {
+    const personalized = { ...base, id: 'personalized', name: 'Entrenamiento personalizado', serviceType: 'personalized', capacity: 5, price: 8 };
+    const schedule = api.buildPublicClassSchedule([personalized], [
+        { classId: 'personalized', date: '2026-06-01', spotNumber: 1, status: 'confirmed' }
+    ], now);
+    assert.deepEqual(schedule.days[0].classes[0], {
+        id: 'personalized', name: 'Entrenamiento personalizado', instructor: 'Por definir', time: '18:30', duration: 60,
+        capacity: 5, price: 8, availableSpots: 4, bookingOpen: true, serviceType: 'personalized'
+    });
 });
 test('public schedule sorts times and closes past or full classes', () => {
     const schedule = api.buildPublicClassSchedule([
@@ -107,6 +126,11 @@ test('tokens are hash-verified and generation replacement revokes prior credenti
     assert.equal(api.validReservationToken({}, token), false);
     assert.equal(api.validReservationToken(b, null), false);
     assert.equal(api.validReservationToken(b, token.toUpperCase()), false);
+});
+test('payment settings use independent documents for group and personalized services', () => {
+    assert.equal(api.paymentSettingsDocument(undefined), 'payment');
+    assert.equal(api.paymentSettingsDocument('group'), 'payment');
+    assert.equal(api.paymentSettingsDocument('personalized'), 'personalizedPayment');
 });
 test('payment settings normalize phones, enforce six digit PINs, hash, and preserve an existing PIN', () => {
     const settings = api.validateClassPaymentSettings({
@@ -142,9 +166,9 @@ test('payment verifier token is separate, hash checked, and expires strictly', (
     assert.equal(api.validClassPaymentVerifierToken(booking, randomBytes(32).toString('hex'), now), false);
     assert.equal(api.validClassPaymentVerifierToken({ ...booking, verifierTokenExpiresAt: { toMillis: () => now + 1000 } }, token, now), true);
 });
-test('immutable payment quotes bind token, class, date and spot until class-start expiry and remain single-use', () => {
+test('immutable payment quotes bind token, class, date, spot and service until expiry and remain single-use', () => {
     const quoteToken = randomBytes(32).toString('hex');
-    const expected = { classId: 'fullbody', date: '2026-06-01', spotNumber: 7 };
+    const expected = { classId: 'fullbody', date: '2026-06-01', spotNumber: 7, serviceType: 'group' };
     const classStartsAt = Date.parse('2026-06-01T18:30:00-05:00');
     const quote = { ...expected, quoteTokenHash: createHash('sha256').update(quoteToken).digest('hex'), expiresAt: classStartsAt,
         amount: 6, paymentInstructions: 'Yape al número anterior' };
@@ -154,6 +178,7 @@ test('immutable payment quotes bind token, class, date and spot until class-star
         whatsappPhone: '+51912345678', paymentPinHash: 'a'.repeat(64), paymentPinSalt: 'b'.repeat(32),
         paymentSettingsGeneration: 'c'.repeat(32) }), true);
     assert.equal(api.validClassPaymentQuote(quote, quoteToken, { ...expected, spotNumber: 8 }, now), false);
+    assert.equal(api.validClassPaymentQuote(quote, quoteToken, { ...expected, serviceType: 'personalized' }, now), false);
     assert.equal(api.validClassPaymentQuote(quote, randomBytes(32).toString('hex'), expected, now), false);
     assert.equal(api.validClassPaymentQuote({ ...quote, consumedBy: 'booking-1' }, quoteToken, expected, now), false);
     assert.equal(api.validClassPaymentQuote(quote, quoteToken, expected, classStartsAt - 1), true);
