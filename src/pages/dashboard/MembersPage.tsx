@@ -8,6 +8,8 @@ import { httpsCallable } from 'firebase/functions';
 import { functions, db } from '@/lib/firebase';
 import { collection, onSnapshot, query, orderBy, where, updateDoc, doc, deleteDoc, getDoc, getDocs, serverTimestamp, arrayUnion, writeBatch } from 'firebase/firestore';
 import { formatPaymentReceipt, type ReceiptSnapshot } from '../../../functions/src/utils/paymentReceipt';
+import { notifySavedPaymentVoucher, sendDashboardWhatsAppMessage } from '@/lib/dashboardWhatsApp';
+import { buildManualReminder } from '../../../functions/src/utils/dashboardMessages';
 
 // Type definitions
 interface Member {
@@ -64,6 +66,7 @@ interface MembershipPeriod {
 }
 
 interface RegistrationVoucher {
+    deliveryMessage?: string;
     receiptSnapshot: ReceiptSnapshot;
     memberName: string;
     phone: string;
@@ -138,8 +141,13 @@ const getMemberFinancials = (member: Member) => {
     const amountPaid = Math.max(0, Number(member.amountPaid) || 0);
     const storedDebt = Math.max(0, Number(member.debt) || 0);
     const calculatedDebt = Math.max(0, planPrice - amountPaid);
-    const currentDebt = Math.max(storedDebt, calculatedDebt);
     const futureDebt = Math.max(0, Number(member.futureDebt) || 0);
+    // Some future renewals already project their plan/paid fields onto the member.
+    // In that case the calculated balance is this same futureDebt, not another debt.
+    const displayedPlanIsFuture = futureDebt > 0 && Boolean(member.futureDebtStartDate)
+        && member.membershipStartDateInput === member.futureDebtStartDate
+        && member.plan === member.futureDebtPlan;
+    const currentDebt = displayedPlanIsFuture ? storedDebt : Math.max(storedDebt, calculatedDebt);
 
     return {
         planPrice,
@@ -290,6 +298,8 @@ function MemberModal({
     const [diet, setDiet] = useState(member?.diet || '');
     const [cancellingFutureRenewal, setCancellingFutureRenewal] = useState(false);
     const [saving, setSaving] = useState(false);
+    const savingRef = useRef(false);
+    const closeWhenIdle = () => { if (!savingRef.current && !cancellingFutureRenewal) onClose(); };
 
     // Payment fields
     const [planPrice, setPlanPrice] = useState(member?.planPrice?.toString() || '70');
@@ -384,13 +394,14 @@ function MemberModal({
     const duplicateMatchesPhone = !!duplicateMember && normalizePhone(phone).length >= 7 && normalizePhone(duplicateMember.phone) === normalizePhone(phone);
 
     const handleSubmit = async () => {
-        if (!name.trim() || !phone.trim() || duplicateMember || saving) return;
+        if (!name.trim() || !phone.trim() || duplicateMember || savingRef.current) return;
         const parsedPlanPrice = parseFloat(planPrice) || 0;
         const parsedAmountPaid = parseFloat(amountPaid) || 0;
         if (parsedAmountPaid < 0 || parsedAmountPaid > parsedPlanPrice) {
             alert(`El monto pagado debe estar entre S/ 0.00 y S/ ${parsedPlanPrice.toFixed(2)}.`);
             return;
         }
+        savingRef.current = true;
         setSaving(true);
         try {
             const saved = await onSubmit({
@@ -414,6 +425,7 @@ function MemberModal({
             });
             if (saved) onClose();
         } finally {
+            savingRef.current = false;
             setSaving(false);
         }
     };
@@ -434,7 +446,7 @@ function MemberModal({
     };
 
     return (
-        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/70 p-3 sm:items-center sm:p-4" onClick={onClose}>
+        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/70 p-3 sm:items-center sm:p-4" onClick={closeWhenIdle}>
             <div
                 className="my-auto max-h-[calc(100dvh-1.5rem)] w-full max-w-md overflow-y-auto rounded-xl border border-neutral-800 bg-neutral-900 shadow-2xl sm:max-h-[calc(100dvh-2rem)]"
                 onClick={(e) => e.stopPropagation()}
@@ -443,7 +455,8 @@ function MemberModal({
                 <div className="flex items-center justify-between p-4 border-b border-neutral-800">
                     <h2 className="text-xl font-bold text-white">{member ? 'Editar Miembro' : 'Nuevo Miembro'}</h2>
                     <button
-                        onClick={onClose}
+                        disabled={saving || cancellingFutureRenewal}
+                        onClick={closeWhenIdle}
                         className="p-1 hover:bg-neutral-800 rounded-full transition-colors"
                     >
                         <X className="w-5 h-5 text-gray-400" />
@@ -1087,7 +1100,7 @@ function CashPaymentModal({
             <div className="my-auto max-h-[calc(100dvh-1.5rem)] w-full max-w-sm space-y-5 overflow-y-auto rounded-xl border border-neutral-800 bg-neutral-900 p-4 sm:max-h-[calc(100dvh-2rem)] sm:p-6">
                 <div className="flex justify-between items-center">
                     <h2 className="text-white font-semibold text-lg">Registrar Pago en Efectivo</h2>
-                    <button onClick={onClose} className="text-gray-500 hover:text-white"><X className="w-5 h-5" /></button>
+                    <button type="button" disabled={loading} onClick={() => { if (!submittingRef.current) onClose(); }} aria-label="Cerrar pago" className="text-gray-500 hover:text-white disabled:opacity-40"><X className="w-5 h-5" /></button>
                 </div>
                 <p className="text-gray-400 text-sm">Cliente: <span className="text-white font-medium">{member.name}</span></p>
                 {debt > 0 && !isRenewing && (
@@ -1595,13 +1608,66 @@ function MemberDetailsSheet({
     const financials = getMemberFinancials(member);
     const whatsappNumber = getWhatsAppNumber(member.phone);
     const statusLabel = member.status === 'active' ? 'Activo' : member.status === 'overdue' ? 'Vencido' : 'Inactivo';
+    const [reminderPreview, setReminderPreview] = useState<{ phone: string; content: string } | null>(null);
+    const [sendingReminder, setSendingReminder] = useState(false);
+    const [reminderError, setReminderError] = useState('');
+    const reminderSendingRef = useRef(false);
+    const reminderText = buildManualReminder({
+        name: member.name,
+        balance: financials.totalDebt,
+        overdue: member.status === 'overdue',
+        endDate: member.expirationDateObj ? formatLocalDateInput(member.expirationDateObj) : undefined
+    });
+    const openReminder = () => {
+        if (!reminderText || reminderSendingRef.current) return;
+        setReminderError('');
+        setReminderPreview({ phone: member.phone || '', content: reminderText });
+    };
+    const closeReminder = () => {
+        if (reminderSendingRef.current) return;
+        setReminderPreview(null);
+        setReminderError('');
+    };
+    const confirmReminder = async () => {
+        if (!reminderPreview || reminderSendingRef.current) return;
+        if (!reminderText) {
+            setReminderError('La ficha ya no tiene saldo pendiente ni membresía vencida. Cierra este recordatorio y revisa los datos actualizados.');
+            return;
+        }
+        if (reminderPreview.content !== reminderText || reminderPreview.phone !== (member.phone || '')) {
+            setReminderPreview({ phone: member.phone || '', content: reminderText });
+            setReminderError('La ficha cambió. Revisa el recordatorio actualizado y confirma de nuevo antes de enviarlo.');
+            return;
+        }
+        if (!reminderPreview.phone.trim()) {
+            setReminderError('No hay teléfono registrado. Corrige la ficha antes de enviar el recordatorio.');
+            return;
+        }
+        reminderSendingRef.current = true;
+        setSendingReminder(true);
+        setReminderError('');
+        try {
+            await sendDashboardWhatsAppMessage(reminderPreview);
+            setReminderPreview(null);
+            alert('Recordatorio enviado por WhatsApp. Puedes revisarlo en Mensajes.');
+        } catch (error) {
+            const detail = error instanceof Error ? error.message : 'Error de conexión.';
+            setReminderError(`No se pudo confirmar el envío. ${detail} Revisa Mensajes antes de volver a enviar; no se modificó ningún pago.`);
+        } finally {
+            reminderSendingRef.current = false;
+            setSendingReminder(false);
+        }
+    };
+    const closeDetailsWhenIdle = () => { if (!reminderPreview && !reminderSendingRef.current) onClose(); };
 
     return (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 sm:items-center sm:p-4" onClick={onClose}>
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 sm:items-center sm:p-4" onClick={closeDetailsWhenIdle}>
             <section
                 role="dialog"
                 aria-modal="true"
                 aria-label={`Detalles de ${member.name}`}
+                aria-hidden={Boolean(reminderPreview)}
+                {...(reminderPreview ? { inert: '' } : {})}
                 className="max-h-[88dvh] w-full overflow-y-auto rounded-t-2xl border border-white/10 bg-neutral-900 shadow-2xl sm:max-w-lg sm:rounded-2xl"
                 onClick={(event) => event.stopPropagation()}
             >
@@ -1627,7 +1693,7 @@ function MemberDetailsSheet({
                         </div>
                         <p className="mt-1 text-xs text-gray-500">{member.dni ? `DNI ${member.dni}` : 'DNI no registrado'}</p>
                     </div>
-                    <button type="button" aria-label="Cerrar detalles" onClick={onClose} className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-gray-500 hover:bg-white/5 hover:text-white">
+                    <button type="button" aria-label="Cerrar detalles" disabled={sendingReminder || Boolean(reminderPreview)} onClick={closeDetailsWhenIdle} className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-gray-500 hover:bg-white/5 hover:text-white">
                         <X className="h-5 w-5" />
                     </button>
                 </header>
@@ -1719,6 +1785,12 @@ function MemberDetailsSheet({
                         </div>
                     )}
 
+                    {reminderText && (
+                        <button type="button" onClick={openReminder} disabled={sendingReminder} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 text-sm font-semibold text-amber-200 hover:bg-amber-500/15 disabled:opacity-50">
+                            <WhatsAppIcon className="h-4 w-4" /> Enviar recordatorio por Bot
+                        </button>
+                    )}
+
                     <div className="grid grid-cols-3 gap-2 pb-[max(0rem,env(safe-area-inset-bottom))]">
                         <button type="button" onClick={onPayment} className="flex min-h-11 items-center justify-center gap-1.5 rounded-lg bg-green-600 px-2 text-xs font-semibold text-white hover:bg-green-700">
                             <Banknote className="h-4 w-4" /> Pago
@@ -1732,6 +1804,26 @@ function MemberDetailsSheet({
                     </div>
                 </div>
             </section>
+            {reminderPreview && (
+                <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-3" onClick={(event) => { event.stopPropagation(); closeReminder(); }}>
+                    <section role="dialog" aria-modal="true" aria-labelledby="manual-reminder-title" onClick={event => event.stopPropagation()}
+                        onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); closeReminder(); } }}
+                        className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-xl border border-neutral-700 bg-neutral-900 p-4 shadow-2xl sm:p-5">
+                        <h2 id="manual-reminder-title" className="text-lg font-bold text-white">Confirmar recordatorio por Bot</h2>
+                        <p className="mt-2 text-sm text-gray-400">Se enviará este mensaje por WhatsApp a {reminderPreview.phone || 'teléfono no registrado'}. No se registrará ni modificará ningún pago.</p>
+                        <p className="mt-2 text-xs text-gray-400">Saldo pendiente: S/ {financials.totalDebt.toFixed(2)} · Vencimiento: {member.expirationDate || 'No registrado'}</p>
+                        <pre className="mt-4 whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg border border-white/10 bg-neutral-950 p-3 font-sans text-sm leading-relaxed text-gray-200">{reminderPreview.content}</pre>
+                        {reminderError && <p role="alert" className="mt-3 text-sm text-amber-300">{reminderError}</p>}
+                        <div className="mt-4 flex gap-2">
+                            <button type="button" autoFocus onClick={closeReminder} disabled={sendingReminder} className="min-h-11 flex-1 rounded-lg border border-white/10 px-3 text-sm font-semibold text-gray-300 disabled:opacity-50">Cancelar</button>
+                            <button type="button" onClick={() => void confirmReminder()} disabled={sendingReminder || !reminderPreview.phone.trim()} className="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-lg bg-green-600 px-3 text-sm font-semibold text-white disabled:opacity-50">
+                                {sendingReminder && <Loader2 className="h-4 w-4 animate-spin" />}
+                                {sendingReminder ? 'Enviando…' : reminderError ? 'Volver a enviar' : 'Confirmar envío'}
+                            </button>
+                        </div>
+                    </section>
+                </div>
+            )}
         </div>
     );
 }
@@ -1766,6 +1858,7 @@ function RegistrationVoucherDialog({ voucher, onClose }: { voucher: Registration
                 </div>
 
                 <div className="space-y-4 p-4">
+                    {voucher.deliveryMessage && <p role="status" className="rounded-xl border border-white/10 bg-neutral-950/40 p-3 text-sm text-gray-200">{voucher.deliveryMessage}</p>}
                     <div className="grid grid-cols-2 gap-2 rounded-xl border border-white/[0.07] bg-neutral-950/40 p-3">
                         <div>
                             <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-600">Pago</p>
@@ -1793,14 +1886,14 @@ function RegistrationVoucherDialog({ voucher, onClose }: { voucher: Registration
                             className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#25D366] px-4 text-sm font-bold text-neutral-950 transition-colors hover:bg-[#20bd5a] focus:outline-none focus:ring-2 focus:ring-[#25D366]/60"
                         >
                             <WhatsAppIcon className="h-5 w-5" />
-                            Enviar desde mi WhatsApp
+                            Compartir copia desde mi WhatsApp (opcional)
                         </a>
                     ) : (
                         <div className="rounded-xl border border-amber-500/20 bg-amber-500/10 p-3 text-xs text-amber-300">
                             El cliente no tiene un teléfono válido para abrir WhatsApp.
                         </div>
                     )}
-                    <p className="text-center text-[10px] leading-relaxed text-gray-600">Se abrirá la cuenta de WhatsApp activa en este teléfono. Revisa el mensaje y presiona Enviar.</p>
+                    <p className="text-center text-[10px] leading-relaxed text-gray-500">El Bot intenta enviar el voucher automáticamente al registrar el pago. Compartir otra copia desde tu WhatsApp es opcional y no registra otro pago.</p>
                     <button type="button" onClick={onClose} className="min-h-11 w-full rounded-xl border border-white/10 bg-neutral-800 px-4 text-sm font-semibold text-gray-200 hover:bg-neutral-700">
                         Finalizar
                     </button>
@@ -2239,9 +2332,23 @@ export function MembersPage() {
         }
         await batch.commit();
 
-        setShowCashPaymentModal(false);
-        setCashPaymentStartsWithRenewal(false);
-        setSelectedMember(undefined);
+        // WhatsApp is strictly post-commit. A delivery failure must never make the saved
+        // payment look unsaved or leave a registration form available to retry it.
+        try {
+            const receipts = paymentRef ? [
+                ...(debtPaymentRecord?.receiptSnapshot ? [debtPaymentRecord.receiptSnapshot] : []),
+                receiptSnapshot
+            ] : [];
+            const result = await notifySavedPaymentVoucher(currentMemberData.phone, receipts);
+            alert(result.message);
+        } catch (error) {
+            console.error('Error notificando un pago ya registrado:', error);
+            alert('Pago registrado. No se pudo enviar el voucher por WhatsApp. No vuelvas a registrar el pago; puedes reenviar el voucher desde Pagos.');
+        } finally {
+            setShowCashPaymentModal(false);
+            setCashPaymentStartsWithRenewal(false);
+            setSelectedMember(undefined);
+        }
     };
 
     const handleCreateOrUpdateMember = async (data: any): Promise<boolean> => {
@@ -2365,7 +2472,18 @@ export function MembersPage() {
                 await batch.commit();
 
                 if (initialPayment?.receiptSnapshot && paymentRef) {
+                    // The member and payment already exist. Never propagate a WhatsApp
+                    // failure into the outer save catch (which would invite a duplicate).
+                    let deliveryMessage: string;
+                    try {
+                        const result = await notifySavedPaymentVoucher(data.phone, [initialPayment.receiptSnapshot]);
+                        deliveryMessage = result.message;
+                    } catch (error) {
+                        console.error('Error notificando el pago inicial ya registrado:', error);
+                        deliveryMessage = 'Pago registrado. No se pudo enviar el voucher por WhatsApp. No vuelvas a registrar el pago; puedes reenviar el voucher desde Pagos.';
+                    }
                     setRegistrationVoucher({
+                        deliveryMessage,
                         receiptSnapshot: initialPayment.receiptSnapshot,
                         memberName: data.name,
                         phone: data.phone,
@@ -2376,6 +2494,7 @@ export function MembersPage() {
                         invoice,
                         debt: currentDebt
                     });
+                    alert(deliveryMessage);
                 }
             } else if (modalMode === 'edit' && data.id) {
                 const memberRef = doc(db, 'members', data.id);

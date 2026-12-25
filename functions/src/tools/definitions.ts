@@ -57,7 +57,7 @@ export const tools = [
         type: "function",
         function: {
             name: "generate_payment_link",
-            description: "Generate a payment link (Culqi) for a membership, a pending debt, or a paid group class. Do not use this for gym machine day passes.",
+            description: "Generate a Culqi payment link for a membership, a pending debt, or a paid group class. Do not use this for normal/direct Yape, personal training or gym machine day passes.",
             parameters: {
                 type: "object",
                 properties: {

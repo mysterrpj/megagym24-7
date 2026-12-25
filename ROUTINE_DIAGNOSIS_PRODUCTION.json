@@ -1,0 +1,105 @@
+{
+  "readOnly": true,
+  "checkedAt": "2026-12-14T00:48:53.873Z",
+  "baselineVersion": "137",
+  "cloudLoggingEvidence": {
+    "timeRangeUTC": ["2026-12-13T22:02:40Z", "2026-12-13T22:03:30Z"],
+    "entryCount": 8,
+    "hasMorePages": false,
+    "requests": ["Pásame mi rutina porfa", "Pásame de nuevo mi rutina por favor"],
+    "chatModel": "gpt-4o-mini",
+    "getStudentRoutineToolResultLogs": 0,
+    "finding": "Las dos peticiones respondieron mes 5 sin registrar ejecución de herramienta; la herramienta anterior consultada directamente devuelve mes 6. El modelo estaba reutilizando el contexto histórico."
+  },
+  "baselineToolResult": {
+    "found": true,
+    "count": 1,
+    "routines": [
+      {
+        "title": "Mes 6 — Series Gigantes (4 días)",
+        "url": "https://rutinas-robert.web.app/?id=JJ59NYVP",
+        "createdAt": "2026-12-13T22:01:27.747Z",
+        "status": "active"
+      }
+    ],
+    "message": "Se encontraron 1 rutinas activas."
+  },
+  "routineMessages": [
+    {
+      "content": "¡Por supuesto, Robert! 💪 Aquí tienes nuevamente tu rutina *FST-7 (rutina mes 5)*.\n\n📑 Mírala aquí 👇  \nhttps://rutinas-robert.web.app/?id=GU92GPNJ\n\nSi tienes alguna consulta sobre ella o necesitas ayuda, ¡aquí estoy! 😊",
+      "direction": "outbound",
+      "timestamp": "2026-12-14T00:22:10.676Z"
+    },
+    {
+      "content": "Enviame mi rutina porfavor",
+      "direction": "inbound",
+      "timestamp": "2026-12-14T00:22:08.883Z"
+    },
+    {
+      "content": "¡Listo, Robert! 💪 Aquí tienes tu rutina *FST-7 (rutina mes 5)*.\n\n📑 Mírala aquí 👇  \nhttps://rutinas-robert.web.app/?id=GU92GPNJ\n\nSi necesitas más detalles sobre algún ejercicio, ¡dímelo! 😊",
+      "direction": "outbound",
+      "timestamp": "2026-12-13T22:03:21.283Z"
+    },
+    {
+      "content": "Pásame de nuevo mi rutina por favor",
+      "direction": "inbound",
+      "timestamp": "2026-12-13T22:03:19.299Z"
+    },
+    {
+      "content": "¡Claro, Robert! 💪 Tienes activa tu rutina *FST-7 (rutina mes 5)*.\n\nMírala aquí 👇\nhttps://rutinas-robert.web.app/?id=GU92GPNJ\n\nRevísala y si tienes preguntas sobre algún ejercicio, ¡pregúntame!",
+      "direction": "outbound",
+      "timestamp": "2026-12-13T22:02:47.041Z"
+    },
+    {
+      "content": "Pásame mi rutina porfa",
+      "direction": "inbound",
+      "timestamp": "2026-12-13T22:02:44.939Z"
+    },
+    {
+      "content": "¡De nada, Robert! 😊 Si necesitas algo más o tienes alguna pregunta sobre tu rutina o entrenamiento, aquí estoy. ¡Vamos con todo! 💪✨",
+      "direction": "outbound",
+      "timestamp": "2026-11-24T12:26:56.763Z"
+    },
+    {
+      "content": "¡Listo, Robert! 💪 Tienes activa tu rutina *FST-7 (rutina mes 5)*.\n\nMírala aquí 👇\nhttps://rutinas-robert.web.app/?id=GU92GPNJ\n\nRevísala y dime qué ejercicio quieres que te explique.",
+      "direction": "outbound",
+      "timestamp": "2026-11-23T21:48:56.395Z"
+    },
+    {
+      "content": "Mándame mi rutina denuevo porfavor",
+      "direction": "inbound",
+      "timestamp": "2026-11-23T21:48:54.069Z"
+    },
+    {
+      "content": "¡Listo, Robert! 💪 Tienes activa tu rutina *FST-7 (rutina mes 5)*.\n\nMírala aquí 👇\nhttps://rutinas-robert.web.app/?id=GU92GPNJ\n\nRevísala y dime qué ejercicio quieres que te explique.",
+      "direction": "outbound",
+      "timestamp": "2026-11-23T21:35:35.228Z"
+    },
+    {
+      "content": "Dame un rutina",
+      "direction": "inbound",
+      "timestamp": "2026-11-23T21:35:33.090Z"
+    },
+    {
+      "content": "¡Listo, Robert! 💪 Tienes activa tu rutina *Mes 2 — Biseries + Tempo (4 días)*.\n\nMírala aquí 👇\nhttps://rutinas-robert.web.app/?id=MES2BISER\n\nRevísala y dime qué ejercicio quieres que te explique.",
+      "direction": "outbound",
+      "timestamp": "2026-11-23T21:34:26.267Z"
+    },
+    {
+      "content": "Dame mi rutina",
+      "direction": "inbound",
+      "timestamp": "2026-11-23T21:34:24.371Z"
+    },
+    {
+      "content": "¡Claro, Robert! Solo que antes de darte tu rutina, necesito recordarte que tu membresía está vencida. Así que una vez que la renueves, estaré feliz de enviarte tu rutina. ¿Te gustaría que te ayude con eso? 💪✨",
+      "direction": "outbound",
+      "timestamp": "2026-11-23T21:33:14.145Z"
+    },
+    {
+      "content": "Me das mi rutina xfa",
+      "direction": "inbound",
+      "timestamp": "2026-11-23T21:33:11.934Z"
+    }
+  ],
+  "baselineRecheckedAt": "2026-12-14T00:49:30.918Z"
+}

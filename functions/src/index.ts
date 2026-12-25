@@ -1,14 +1,25 @@
 import * as functions from "firebase-functions/v1";
+import * as direct from './directYape';
+export const getDirectYape = functions.https.onCall((_,ctx) => direct.publicSettings(ctx));
+export const saveDirectYape = functions.https.onCall((data,ctx) => direct.saveDirectYape(data,ctx));
+export const submitDirectYape = functions.https.onCall(data => direct.submitDirectYape(data,true));
+export const listDirectYape = functions.https.onCall((_,ctx) => direct.listDirectYape(ctx));
+export const getDirectYapeImage = functions.https.onCall((data,ctx) => direct.getImage(data,ctx));
+export const reviewDirectYape = functions.https.onCall((data,ctx) => direct.reviewDirectYape(data,ctx,buildMembershipRenewalData,applyDebtPayment));
+import { adminWhatsAppTestChatHandler } from './bot/adminTestChat';
+
+export const adminWhatsAppTestChat = functions.runWith({ memory: '1GB', timeoutSeconds: 120 })
+    .https.onCall((input, context) => adminWhatsAppTestChatHandler(input, context));
 import { formatPaymentReceipt } from './utils/paymentReceipt';
 import { createBackendReceipt, findDebtMembershipPeriod } from './utils/backendPaymentReceipt';
 import { sendPaymentReceiptMessage } from './utils/sendPaymentReceiptMessage';
+import { notifyPersonalTrainingPayment } from './personalTrainingConfirmation';
 import {
+    lookupPersonalTrainingMemberHandler,
     getPublicClassScheduleHandler,
     getPublicClassSessionHandler,
     createPublicClassReservationHandler,
-import { notifyPersonalTrainingPayment } from './personalTrainingConfirmation';
     getPublicClassReservationHandler,
-    lookupPersonalTrainingMemberHandler,
     cancelPublicClassReservationHandler,
     adminClassReservationHandler,
     getClassPaymentSettingsHandler,
@@ -30,27 +41,27 @@ import {
 
 // Declared here (not re-exported) and with an inline handler because firebase-tools only
 // discovers `export const name = functions.https.onCall(<inline function>)` in the entry point.
+export const lookupPersonalTrainingMember = functions.https.onCall((input, context) => lookupPersonalTrainingMemberHandler(input, context));
 export const getPublicClassSchedule = functions.https.onCall((input: any, context: any) => getPublicClassScheduleHandler(input, context));
 export const getPublicClassSession = functions.https.onCall((input: any, context: any) => getPublicClassSessionHandler(input, context));
 export const createPublicClassReservation = functions.https.onCall((input: any, context: any) => createPublicClassReservationHandler(input, context));
 export const getPublicClassReservation = functions.https.onCall((input: any, context: any) => getPublicClassReservationHandler(input, context));
-export const lookupPersonalTrainingMember = functions.https.onCall((input, context) => lookupPersonalTrainingMemberHandler(input, context));
 export const cancelPublicClassReservation = functions.https.onCall((input: any, context: any) => cancelPublicClassReservationHandler(input, context));
 export const adminClassReservation = functions.https.onCall((input: any, context: any) => adminClassReservationHandler(input, context));
 export const getClassPaymentSettings = functions.https.onCall((input: any, context: any) => getClassPaymentSettingsHandler(input, context));
 export const updateClassPaymentSettings = functions.https.onCall((input: any, context: any) => updateClassPaymentSettingsHandler(input, context));
 export const getClassPaymentVerification = functions.https.onCall((input: any, context: any) => getClassPaymentVerificationHandler(input, context));
 export const confirmClassPaymentByPin = functions.https.onCall((input: any, context: any) => confirmClassPaymentByPinHandler(input, context));
-export const createClassPaymentQuote = functions.https.onCall((input: any, context: any) => createClassPaymentQuoteHandler(input, context));
-
-const admin = require('firebase-admin');
-if (!admin.apps.length) {
 export const onPersonalTrainingPaymentConfirmed = functions.runWith({ failurePolicy: true })
     .firestore.document('bookings/{bookingId}').onUpdate((change) => {
         if (process.env.FUNCTIONS_EMULATOR === 'true' || process.env.FIRESTORE_EMULATOR_HOST) return;
         return notifyPersonalTrainingPayment(admin.firestore(), change.after.ref, change.before.data(), change.after.data(),
             () => require('twilio')(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN));
     });
+export const createClassPaymentQuote = functions.https.onCall((input: any, context: any) => createClassPaymentQuoteHandler(input, context));
+
+const admin = require('firebase-admin');
+if (!admin.apps.length) {
     admin.initializeApp();
 }
 
@@ -203,7 +214,7 @@ function buildMembershipRenewalData(
     memberData: any,
     planName: string,
     paidAmount: number,
-    paymentInfo: { orderId?: string; chargeId?: string }
+    paymentInfo: { orderId?: string; chargeId?: string; method?: string; operationCode?: string }
 ) {
     const plan = getMembershipPlanDetails(planName);
     const today = getLimaDateString();
@@ -211,13 +222,13 @@ function buildMembershipRenewalData(
     const startDate = currentEnd >= today ? addDaysToLimaDate(currentEnd, 1) : today;
     const endDate = addDaysToLimaDate(startDate, plan.days - 1);
     const nowIso = new Date().toISOString();
-    const debt = Math.max(0, plan.price - paidAmount);
+    const debt = Math.max(0, Math.round(plan.price * 100) - Math.round(paidAmount * 100)) / 100;
     const membershipPeriodId = `membership_${memberId}_${startDate}_${Date.now()}`;
     const paymentId = paymentInfo.chargeId || paymentInfo.orderId || `payment_${membershipPeriodId}`;
     const receiptSnapshot = createBackendReceipt({
         reference: paymentInfo.chargeId || paymentInfo.orderId || `membership_${memberId}_${nowIso}`,
         memberName: memberData.name || 'Cliente', date: nowIso,
-        amount: paidAmount, method: 'Culqi', kind: 'membership', concept: plan.name,
+        amount: paidAmount, method: paymentInfo.method || 'Culqi', kind: 'membership', concept: plan.name,
         remainingBalance: debt, planPrice: plan.price, startDate, endDate, membershipPeriodId,
     });
     const payment = { paymentId, membershipPeriodId, amount: paidAmount, method: 'Culqi', date: nowIso, type: 'renewal_payment', ...paymentInfo, receiptSnapshot };
@@ -373,8 +384,8 @@ async function createPaidClassBooking(db: any, phone: string, classId: string, b
     });
 }
 
-async function applyDebtPayment(db: any, adminInner: any, phone: string, paymentInfo: any) {
-    const memberDoc = await findMemberByPhone(db, phone);
+async function applyDebtPayment(db: any, adminInner: any, phone: string, paymentInfo: any, review?: {tx: FirebaseFirestore.Transaction; member: FirebaseFirestore.DocumentSnapshot; paymentRef: FirebaseFirestore.DocumentReference}) {
+    const memberDoc = review?.member || await findMemberByPhone(db, phone);
     if (!memberDoc) {
         throw new Error(`No member found for phone: ${phone}`);
     }
@@ -387,11 +398,12 @@ async function applyDebtPayment(db: any, adminInner: any, phone: string, payment
     const memberRef = memberDoc.ref;
     const memberData = memberDoc.data() || {};
     const currentDebt = Math.max(0, Number(memberData.debt) || 0);
-    const newDebt = Math.max(0, currentDebt - paidAmount);
+    const newDebt = Math.max(0, Math.round(currentDebt * 100) - Math.round(paidAmount * 100)) / 100;
+    const addPayment = (previous: number) => (Math.round(previous * 100) + Math.round(paidAmount * 100)) / 100;
     const prevPaid = Number(memberData.amountPaid) || 0;
     const nowIso = new Date().toISOString();
-    const paymentRef = db.collection('payments').doc();
-    const linkedPeriod = paidAmount <= currentDebt ? findDebtMembershipPeriod(memberData, currentDebt) : null;
+    const paymentRef = review?.paymentRef || db.collection('payments').doc();
+    const linkedPeriod = Math.round(paidAmount * 100) <= Math.round(currentDebt * 100) ? findDebtMembershipPeriod(memberData, currentDebt) : null;
     const periodDetails = linkedPeriod ? {
         membershipPeriodId: linkedPeriod.period.id,
         ...(Number.isFinite(linkedPeriod.period.planPrice) ? { planPrice: linkedPeriod.period.planPrice } : {}),
@@ -409,6 +421,7 @@ async function applyDebtPayment(db: any, adminInner: any, phone: string, payment
         method: paymentInfo.method || 'Culqi',
         type: 'debt_payment',
         paymentId: paymentRef.id,
+        ...(review ? {operationCode: paymentInfo.operationCode} : {}),
         ...(linkedPeriod ? { membershipPeriodId: linkedPeriod.period.id } : {}),
         receiptSnapshot,
         date: nowIso,
@@ -417,17 +430,19 @@ async function applyDebtPayment(db: any, adminInner: any, phone: string, payment
     };
     const membershipHistory = linkedPeriod ? memberData.membershipHistory.map((period: any, index: number) => index === linkedPeriod.index ? {
         ...period,
-        ...(Number.isFinite(period.amountPaid) ? { amountPaid: period.amountPaid + paidAmount } : {}),
+        ...(Number.isFinite(period.amountPaid) ? { amountPaid: addPayment(period.amountPaid) } : {}),
         debt: newDebt,
         payments: [...(Array.isArray(period.payments) ? period.payments : []), paymentRecord],
     } : period) : null;
-    const batch = db.batch();
+    const batch = review?.tx || db.batch();
     batch.update(memberRef, {
         debt: newDebt,
-        amountPaid: prevPaid + paidAmount,
+        amountPaid: addPayment(prevPaid),
         paymentApprovedAt: nowIso,
-        culqiChargeId: paymentInfo.chargeId || memberData.culqiChargeId || '',
-        culqiOrderId: paymentInfo.orderId || memberData.culqiOrderId || '',
+        ...(review ? {} : {
+            culqiChargeId: paymentInfo.chargeId || memberData.culqiChargeId || '',
+            culqiOrderId: paymentInfo.orderId || memberData.culqiOrderId || ''
+        }),
         payments: adminInner.firestore.FieldValue.arrayUnion(paymentRecord),
         ...(membershipHistory ? { membershipHistory } : {}),
         updatedAt: adminInner.firestore.FieldValue.serverTimestamp()
@@ -435,6 +450,7 @@ async function applyDebtPayment(db: any, adminInner: any, phone: string, payment
 
     batch.set(paymentRef, {
         paymentId: paymentRef.id,
+        ...(review ? {operationCode: paymentInfo.operationCode} : {}),
         ...(linkedPeriod ? { membershipPeriodId: linkedPeriod.period.id } : {}),
         receiptSnapshot,
         type: 'debt_payment',
@@ -448,7 +464,7 @@ async function applyDebtPayment(db: any, adminInner: any, phone: string, payment
         createdAt: adminInner.firestore.FieldValue.serverTimestamp()
     });
 
-    await batch.commit();
+    if (!review) await batch.commit();
 
     return {
         receiptSnapshot,
@@ -717,8 +733,8 @@ export const twilioWebhookWhatsapp = functions
             }
 
             const bot = require('./bot/messageProcessor');
-            const botReply = await bot.processMessage(db, phone, incomingMsg);
-            const replyText = shouldShowMenuHint
+            const botReply = await bot.processMessage(db, phone, incomingMsg, undefined, mediaType?.startsWith('image/') ? { mediaUrl, mediaType } : undefined);
+            const replyText = shouldShowMenuHint && !botReply.startsWith('❌ *Pago por Yape no aprobado*')
                 ? botReply + '\n\n' + WHATSAPP_MENU_HINT
                 : botReply;
 

@@ -1,3 +1,7 @@
+import { asksPersonalTraining, directYapeReply, offerYape, personalTraining, planMonths, renewalQuestion, WhatsAppImage } from './directYapeChat';
+import { TestRuntime, testFirestore } from './testRuntime';
+import { asksYapeStatus, yapeStatusReply } from '../directYapeStatus';
+import { asksToReduceRoutine, completedRoutineDay, formatRoutineCoaching, isRoutineClarification, reportsRoutineCompletion, routineCoachingIntent, routineDetailFollowup, routineSessions, RoutineTurn } from './routineCoaching';
 import { deriveMembershipLifecycleStatus, diffDateOnlyDays } from '../reminderPolicy';
 import { loadCurrentRoutine, findRoutineMember, formatCurrentRoutineReply, mentionsRoutine, requestsRoutineLink } from './currentRoutine';
 import { historicalPaymentReceipt, latestPaymentVoucher } from '../utils/backendPaymentReceipt';
@@ -55,6 +59,15 @@ function getLimaDateParts(date: Date) {
 function getLimaTodayString() {
     const { year, month, day } = getLimaDateParts(new Date());
     return `${year}-${month}-${day}`;
+}
+
+function tomorrowInLima(now: Date) {
+    const { year, month, day } = getLimaDateParts(now);
+    const tomorrow = new Date(`${year}-${month}-${day}T12:00:00-05:00`);
+    tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+    const weekday = new Intl.DateTimeFormat('es-PE', { weekday: 'long', timeZone: 'America/Lima' }).format(tomorrow);
+    const hours = weekday === 'domingo' ? '6:00 a. m. a 12:00 p. m.' : weekday === 'sábado' ? '6:00 a. m. a 6:00 p. m.' : '6:00 a. m. a 10:00 p. m.';
+    return { weekday, hours, date: tomorrow.toISOString().slice(0,10) };
 }
 
 function getClassDayFromDate(dateString: string) {
@@ -166,9 +179,9 @@ function sanitizeAssistantReply(content: string) {
     return text
         .replace(/https?:\/\/pago-megagym\.com\S*/gi, '')
         .replace(/\[([^\]]+)\]\(https?:\/\/fit-ia-megagym\.com\/[^)\s]*\)/gi, '$1')
-        .replace(/\[([^\]]+)\]\(https?:\/\/fit-ia-megagym\.web\.app\/(?!pagar\?)[^)\s]*\)/gi, '$1')
+        .replace(/\[([^\]]+)\]\(https?:\/\/fit-ia-megagym\.web\.app\/(?!pagar\?|entrenamiento-personalizado\b)[^)\s]*\)/gi, '$1')
         .replace(/https?:\/\/fit-ia-megagym\.com\/\S*/gi, '')
-        .replace(/https?:\/\/fit-ia-megagym\.web\.app\/(?!pagar\?)\S*/gi, '')
+        .replace(/https?:\/\/fit-ia-megagym\.web\.app\/(?!pagar\?|entrenamiento-personalizado\b)\S*/gi, '')
         .replace(/https?:\/\/\S*(class-group|class-groupal|clase-grupal)\S*/gi, '')
         .replace(/\(enlace ficticio\)/gi, '')
         .trim();
@@ -240,6 +253,12 @@ function mentionsGymHoursIntent(text: string) {
     const normalized = normalizeText(text);
     return [
         'horario',
+        'abren manana',
+        'manana abren',
+        'abre manana',
+        'manana abre',
+        'abierto manana',
+        'manana esta abierto',
         'hora abren',
         'a que hora abren',
         'a que hora abre',
@@ -258,7 +277,7 @@ function mentionsMembershipStatusIntent(text: string) {
     const normalized = normalizeText(text);
     const asksMembership = ['membresia', 'mensualidad', 'mi plan'].some((token) => normalized.includes(token));
     const asksStatus = ['activa', 'activo', 'vigente', 'vencida', 'vencido', 'vence', 'estado'].some((token) => normalized.includes(token));
-    return asksMembership && asksStatus;
+    return (asksMembership && asksStatus) || /\b(cuando vence|fecha de vencimiento|hasta cuando (tengo|esta vigente))\b/.test(normalized);
 }
 
 function mentionsWrongLinkComplaint(text: string) {
@@ -495,9 +514,7 @@ function classifyImportantInteraction(text: string) {
     const normalized = normalizeText(text);
     if (mentionsGroupClassContext(text) && mentionsPaymentIntent(text)) return 'Pidió pagar una clase grupal';
     if (mentionsGroupClassContext(text) && mentionsReservationIntent(text)) return 'Pidió reservar una clase grupal';
-    if (normalized.includes('rutina')) return 'Pidió su rutina';
-    if (normalized.includes('dieta')) return 'Pidió su dieta';
-    if (normalized.includes('pagar') || normalized.includes('renovar')) return 'Mostró intención de pago o renovación';
+    if (/\b(?:quiero|voy a|necesito|deseo)\s+(?:pagar|renovar)\b/.test(normalized)) return 'Mostró intención de pago o renovación';
     if (normalized.includes('no puedo ir') || normalized.includes('no podre ir')) return 'Avisó que no podrá asistir';
     return '';
 }
@@ -509,13 +526,20 @@ async function saveClientMemory(db: any, adminInner: any, phone: string, message
     const doc = snap.docs[0];
     const currentData = doc.data() || {};
     const currentProfile = currentData.trainingProfile || {};
-    const extractedFields = extractTrainingProfileSignals(messageText);
-    const importantInteraction = classifyImportantInteraction(messageText);
+    const normalized = normalizeText(messageText).trim();
+    // A topic mentioned in a question is not a profile fact or a commitment.
+    // Treat ambiguous mixed turns as read-only for automatic memory capture.
+    const informational = /[¿?]/.test(normalized)
+        || /(?:^|[.!;,:]\s*|\b(?:hola|por favor)\s+)(?:que|cual(?:es)?|como|cuando|donde|cuant[oa]s?|a que hora|informame|dime|explicame|muestrame|enviame|pasame|tienes|hay|puedo|se puede)\b/.test(normalized)
+        || /\b(?:informacion|detalles|horario|precio|costo|tarifa|requisitos)\s+(?:de|del|sobre|para)\b/.test(normalized)
+        || /\b(?:quiero|quisiera|me gustaria|necesito)\s+(?:saber|consultar|ver|conocer|verificar)\b/.test(normalized);
+    const extractedFields = informational ? {} : extractTrainingProfileSignals(messageText);
+    const importantInteraction = informational ? '' : classifyImportantInteraction(messageText);
+    if (informational) db.noteInformationalMemorySkip?.();
     const updatePayload: any = {};
 
     if (Object.keys(extractedFields).length > 0) {
         updatePayload.trainingProfile = {
-            ...currentProfile,
             ...extractedFields,
             lastProfileUpdateAt: adminInner.firestore.FieldValue.serverTimestamp()
         };
@@ -523,7 +547,6 @@ async function saveClientMemory(db: any, adminInner: any, phone: string, message
 
     if (importantInteraction) {
         updatePayload.assistantMemory = {
-            ...(currentData.assistantMemory || {}),
             ultimaInteraccionClave: importantInteraction,
             ultimaInteraccionTexto: String(messageText || '').trim().slice(0, 220),
             updatedAt: adminInner.firestore.FieldValue.serverTimestamp()
@@ -642,10 +665,10 @@ function mentionsAccessIntent(text: string) {
     if (negativeTokens.some((token) => normalized.includes(token))) return false;
     return true;
 }
-export async function executeTool(name: string, args: any) {
+export async function executeTool(name: string, args: any, sandbox?: { db: any; trace: TestRuntime['trace'] }) {
     const adminInner = require('firebase-admin');
     if (!adminInner.apps.length) adminInner.initializeApp();
-    const dbInner = adminInner.firestore();
+    const dbInner = sandbox ? sandbox.db : adminInner.firestore();
 
     switch (name) {
         case 'get_membership_plans':
@@ -836,6 +859,10 @@ export async function executeTool(name: string, args: any) {
                     return { error: 'El cliente no tiene deuda pendiente para pagar.' };
                 }
 
+                if (sandbox) {
+                    sandbox.trace.push({ name: `Pago: ${resolvedPaymentType}`, kind: 'simulated' });
+                    return { url: '[enlace de pago simulado]', paymentType: resolvedPaymentType, simulated: true };
+                }
                 const response = await fetch('https://us-central1-fit-ia-megagym.cloudfunctions.net/generateCulqiLink', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -915,7 +942,7 @@ export async function executeTool(name: string, args: any) {
                 const ref = snap.docs[0].ref;
                 const current = snap.docs[0].data().trainingProfile || {};
                 await ref.update({
-                    trainingProfile: { ...current, ...args.fields },
+                    ...Object.fromEntries(Object.entries(args.fields || {}).filter(([field, value]) => /^[a-zA-Z]+$/.test(field) && current[field] !== value).map(([field, value]) => [`trainingProfile.${field}`, value])),
                     profileStep: (snap.docs[0].data().profileStep || 0) + 1
                 });
                 return { success: true };
@@ -957,7 +984,7 @@ export async function executeTool(name: string, args: any) {
                     };
                 }
 
-                const routine = await loadCurrentRoutine(dbInner, args.phone, memberData.phone, memberSnap.docs[0].id, memberData.name);
+                const routine = await loadCurrentRoutine(dbInner, args.phone, memberData.phone, memberSnap.docs[0].id, memberData.name, args.includePayload === true);
                 if (!routine) {
                     return { found: false, message: 'No tienes una rutina activa asignada aún.' };
                 }
@@ -1021,6 +1048,10 @@ export async function executeTool(name: string, args: any) {
                 // El teléfono guardado en members (formato +51XXXXXXXXX) es la fuente de verdad
                 // para que getVoiceContext lo vuelva a encontrar en la Fase 2.
                 const normalizedPhone = memberData.phone || String(args.phone || '').replace(/^whatsapp:/, '').replace(/\s/g, '');
+                if (sandbox) {
+                    sandbox.trace.push({ name: 'Enlace de voz', kind: 'simulated' });
+                    return { eligible: true, link: '[enlace de voz simulado]', expiresInMinutes: 15 };
+                }
                 const token = signVoiceToken({ phone: normalizedPhone }, secret, 15 * 60);
                 const base = (process.env.VOICE_PAGE_URL || 'https://REEMPLAZAR-DOMINIO-VOZ').replace(/\/+$/, '');
                 const link = `${base}/?token=${token}`;
@@ -1036,10 +1067,49 @@ export async function executeTool(name: string, args: any) {
     }
 }
 
-export async function processMessage(db: any, phone: string, messageText: string) {
+export async function processMessage(db: any, phone: string, messageText: string, test?: TestRuntime, image?: WhatsAppImage) {
+    if (!image && asksPersonalTraining(normalizeText(messageText))) return personalTraining;
+    if (!image && /^[¡!\s]*(?:muchas\s+)?gracias(?:\s+sofia)?[.!¡!\s]*$/.test(normalizeText(messageText))) return 'De nada.';
+    messageText = messageText.replace(/\b(?:city|siti|serie)\s+gigantes?\b/gi, 'series gigantes');
+    const asksHumanTrainer = /\b(hablar|conversar|contactar|llamar|escribir|comunicarme|contacto|numero)\b.{0,55}\b(entrenador(?:a)?|coach|trainer)\b/.test(normalizeText(messageText));
+    if (asksHumanTrainer && !/\b(virtual|sofia|bot)\b/.test(normalizeText(messageText))) {
+        return 'Para hablar con tu entrenador, coordina directamente con él o pide en recepción que te pongan en contacto.';
+    }
+    if (test) db = testFirestore(db, test.trace);
+    if (!image && asksYapeStatus(normalizeText(messageText))) {
+        try {
+            const members = await findMember(db, phone);
+            return await yapeStatusReply(db, phone, members?.docs[0]);
+        } catch (e: any) {
+            console.error('Consulta de estado Yape fallida', e.code);
+            return 'No pude consultar tu pago en este momento. Vuelve a preguntarme en unos minutos; no repitas el pago.';
+        }
+    }
+    const runTool = async (name: string, args: any) => {
+        if (!test) return executeTool(name, args);
+        const allowed = ['get_membership_plans', 'get_available_classes', 'register_access_log', 'book_class',
+            'generate_payment_link', 'register_user', 'send_payment_voucher', 'update_member_profile',
+            'get_payment_history', 'get_student_routine', 'get_student_diet', 'generar_link_voz'];
+        if (!allowed.includes(name)) {
+            test.trace.push({ name, kind: 'blocked' });
+            return { error: 'Herramienta no admitida en modo de prueba.' };
+        }
+        const action = ['register_access_log', 'book_class', 'generate_payment_link', 'register_user',
+            'update_member_profile', 'generar_link_voz'].includes(name);
+        const start = test.trace.length;
+        const result = await executeTool(name, { ...args, phone }, { db, trace: test.trace });
+        const simulated = test.trace.slice(start).some(event => event.kind === 'simulated');
+        test.trace.push({ name, kind: simulated ? 'simulated' : action ? 'blocked' : 'read' });
+        return simulated && result && typeof result === 'object' ? { ...result, simulated: true } : result;
+    };
+
     // Resolve before history, memory writes or the LLM: previous answers are not a cache.
-    if (requestsRoutineLink(messageText)) {
-        return formatCurrentRoutineReply(await executeTool('get_student_routine', { phone }));
+    if (asksToReduceRoutine(messageText)) {
+        return 'Antes de reducir las vueltas, coordina el ajuste con tu entrenador. ¿Qué dificultad tienes para completar las vueltas indicadas?';
+    }
+    const coachingIntent = routineCoachingIntent(messageText);
+    if (!coachingIntent && requestsRoutineLink(messageText)) {
+        return formatCurrentRoutineReply(await runTool('get_student_routine', { phone }));
     }
     let routineContextResult: any = null;
     const finalizeReply = async (content: string) => {
@@ -1047,12 +1117,12 @@ export async function processMessage(db: any, phone: string, messageText: string
         // Follow-ups such as "pásamela otra vez" may be interpreted from history by the
         // model. Never allow it to publish a routine (or an old month) without a fresh read.
         if (/rutinas-robert\.web\.app/i.test(reply)) {
-            return formatCurrentRoutineReply(await executeTool('get_student_routine', { phone }));
+            return formatCurrentRoutineReply(await runTool('get_student_routine', { phone }));
         }
         // Preserve coaching, but never allow a personalized assignment claim without
         // authoritative context in this turn (including missing/inactive/error results).
         if (mentionsRoutine(reply) && !routineContextResult) {
-            return formatCurrentRoutineReply(await executeTool('get_student_routine', { phone }));
+            return formatCurrentRoutineReply(await runTool('get_student_routine', { phone }));
         }
         return reply;
     };
@@ -1105,7 +1175,7 @@ export async function processMessage(db: any, phone: string, messageText: string
             type: "function",
             function: {
                 name: "generate_payment_link",
-                description: "Generate a payment link (Culqi) for a membership, a pending debt, or a paid group class. Use paymentType='debt_payment' when the customer wants to pay their debt or pending balance. Use paymentType='membership' for renewals and paymentType='class_booking' only for paid group classes after the user has chosen the schedule. Do NOT use this for gym machine day passes.",
+                description: "Never use for direct/normal Yape. Generate a payment link (Culqi) for a membership, a pending debt, or a paid group class. Use paymentType='debt_payment' when the customer wants to pay their debt or pending balance. Use paymentType='membership' for renewals and paymentType='class_booking' only for paid group classes after the user has chosen the schedule. Do NOT use this for gym machine day passes.",
                 parameters: {
                     type: "object",
                     properties: {
@@ -1266,6 +1336,34 @@ export async function processMessage(db: any, phone: string, messageText: string
     ];
 
     const memberDoc = await findMember(db, phone);
+    const historySnapshot = test ? null : await db.collection('messages')
+        .where('phone', '==', phone)
+        .orderBy('timestamp', 'asc')
+        .limitToLast(12)
+        .get();
+
+    const messages = test ? test.history.slice(-12).map(turn => ({ ...turn })) : historySnapshot.docs.map((doc: any) => ({
+        role: doc.data().direction === 'inbound' ? 'user' : 'assistant',
+        content: doc.data().content
+    }));
+
+    const coachingTurns: RoutineTurn[] = test ? [...messages] : historySnapshot.docs.map((doc: any) => {
+        const data = doc.data();
+        return { role: data.direction === 'inbound' ? 'user' : 'assistant', content: String(data.content || ''), timestamp: data.timestamp };
+    });
+    const lastCoachingTurn = coachingTurns[coachingTurns.length - 1];
+    // The WhatsApp webhook stores the current inbound message before processing it.
+    if (!test && lastCoachingTurn?.role === 'user' && lastCoachingTurn.content === messageText) coachingTurns.pop();
+    const lastAnswer = [...coachingTurns].reverse().find(turn => turn.role === 'assistant')?.content || '';
+    const normalizedCurrent = normalizeText(messageText);
+    if (lastAnswer.includes('/entrenamiento-personalizado') && /\b(horarios?|turnos?|a que hora|cuanto cuesta|reservar|pasame el (?:link|enlace))\b/.test(normalizedCurrent)
+        && !/\b(gimnasio|gym|abren|atienden|cierran|fullbody|grupales?)\b/.test(normalizedCurrent)) return personalTraining;
+    if (image || (!mentionsMachineDayPass(messageText) && !mentionsGroupClassContext(messageText)
+        && !(mentionsGroupClassContext(lastAnswer) && !/\b(renovar|membresia|deuda|mensualidad|meses?)\b/.test(normalizedCurrent)))) {
+        const directReply = await directYapeReply({ text: normalizedCurrent, original: messageText, phone,
+            member: memberDoc?.docs[0], history: coachingTurns, test, image });
+        if (directReply) return directReply;
+    }
     let customerContext = "Prospecto o cliente no registrado.";
     let memoryContext = "Sin memoria conversacional relevante todavía.";
     let profileQuestion: string | null = null;
@@ -1338,7 +1436,7 @@ export async function processMessage(db: any, phone: string, messageText: string
 
     // ---- Acceso por WhatsApp (Fase 2A): apagado por defecto ----
     if (isAccessLogEnabled() && isAccessLogTestPhone(phone) && mentionsAccessIntent(messageText)) {
-        const accessResult = await executeTool('register_access_log', { phone, intentText: messageText });
+        const accessResult = await runTool('register_access_log', { phone, intentText: messageText });
         if (accessResult?.duplicate) {
             return `Listo${clientFirstName ? ` ${clientFirstName}` : ''}, tu ingreso ya quedo registrado hace un momento. Dale con todo.`;
         }
@@ -1359,20 +1457,29 @@ export async function processMessage(db: any, phone: string, messageText: string
         }
         return 'Te ayudo al toque. Primero revisemos tu membresia para dejar todo en orden.';
     }
-    const historySnapshot = await db.collection('messages')
-        .where('phone', '==', phone)
-        .orderBy('timestamp', 'asc')
-        .limitToLast(12)
-        .get();
-
-    const messages = historySnapshot.docs.map((doc: any) => ({
-        role: doc.data().direction === 'inbound' ? 'user' : 'assistant',
-        content: doc.data().content
-    }));
-
-    const historyTexts = historySnapshot.docs.map((doc: any) => String(doc.data().content || ''));
-    const normalizedCurrent = normalizeText(messageText);
-
+    const answeringSessionQuestion = isRoutineClarification(coachingTurns[coachingTurns.length - 1]);
+    const detailFollowup = !coachingIntent && routineDetailFollowup(messageText, coachingTurns);
+    const resolvedCoachingIntent = coachingIntent || (detailFollowup ? 'detail' : null);
+    if (resolvedCoachingIntent || answeringSessionQuestion || reportsRoutineCompletion(messageText)) {
+        const result = await runTool('get_student_routine', { phone, includePayload: true });
+        const routine = result?.routines?.[0];
+        if (!routine && resolvedCoachingIntent) return formatCurrentRoutineReply(result);
+        if (routine) {
+            const profile = memberDoc?.docs[0]?.data().trainingProfile;
+            const day = completedRoutineDay(messageText, routineSessions(routine.payload), answeringSessionQuestion);
+            if (day && !coachingIntent) {
+                const reportedAt = new Date();
+                if (memberDoc?.docs[0]) {
+                    await memberDoc.docs[0].ref.set({ trainingProfile: {
+                        routineProgress: { assignmentId: routine.assignmentId, day, reportedAt },
+                    } }, { merge: true });
+                }
+                return formatRoutineCoaching('next', routine, messageText, [], { routineProgress: { assignmentId: routine.assignmentId, day, reportedAt } }, Boolean(test));
+            }
+            if (resolvedCoachingIntent) return formatRoutineCoaching(resolvedCoachingIntent, routine, detailFollowup || messageText, coachingTurns, profile, Boolean(test));
+        }
+    }
+    const historyTexts = messages.map((turn: TestRuntime['history'][number]) => String(turn.content || ''));
     const assistantPendingLink = historyTexts.some((text: string) => assistantPromisedPaymentLink(text));
     const recentClassContext = [messageText, ...historyTexts.slice(-4)].some((text) => mentionsGroupClassContext(text));
     const allowsClassBookingFromCurrentMessage = mentionsGroupClassContext(messageText)
@@ -1382,26 +1489,41 @@ export async function processMessage(db: any, phone: string, messageText: string
         return `Tienes razon${clientFirstName ? ` ${clientFirstName}` : ''}, disculpa. Me quedé con el tema anterior de la clase y no debí enviarte ese link. Dime qué necesitas ahora y te respondo directo.`;
     }
 
-    if (mentionsMembershipStatusIntent(messageText)) {
+    const asksDebtBalance = /\b(cuanto (debo|es mi deuda|tengo de deuda)|tengo (alguna )?deuda|mi (saldo|deuda)|saldo pendiente|si (debo|tengo deuda))\b/.test(normalizedCurrent)
+        || (mentionsMembershipStatusIntent(messageText) && /\b(deuda|saldo|debo)\b/.test(normalizedCurrent));
+    if (mentionsMembershipStatusIntent(messageText) || (asksDebtBalance && !mentionsDebtPaymentIntent(messageText))) {
         if (!memberDoc || memberDoc.empty) {
             return 'No encuentro tu membresia con este numero. Escribeme desde el WhatsApp registrado o consulta en recepcion para revisarlo.';
         }
 
         const memberData = memberDoc.docs[0].data();
         const currentDebt = Math.max(0, Number(memberData.debt) || 0);
-        if (daysOverdue !== null && daysOverdue > 0) {
-            return `No${clientFirstName ? ` ${clientFirstName}` : ''}, tu membresia no esta activa. Vencio el ${memberData.endDate || 'fecha no registrada'}${daysOverdue ? `, hace ${daysOverdue} dia(s)` : ''}.${currentDebt > 0 ? ` Ademas tienes una deuda pendiente de S/ ${currentDebt.toFixed(2)}.` : ''}`;
-        }
-
-        return `Si${clientFirstName ? ` ${clientFirstName}` : ''}, tu membresia esta activa. Vence el ${memberData.endDate || 'fecha no registrada'}.${currentDebt > 0 ? ` Tienes una deuda pendiente de S/ ${currentDebt.toFixed(2)}.` : ''}`;
+        const active = deriveMembershipLifecycleStatus(memberData, getLimaTodayString()) === 'active';
+        const expiry = memberData.endDate ? ` ${daysOverdue ? 'Venció' : 'Fecha de vencimiento:'} ${memberData.endDate}.` : ' No hay fecha de vencimiento registrada.';
+        const balance = currentDebt > 0 ? `Tienes S/ ${currentDebt.toFixed(2)} de deuda pendiente.` : 'No tienes deuda pendiente.';
+        if (!mentionsMembershipStatusIntent(messageText)) return balance;
+        return `Tu membresía ${active ? 'está activa' : 'no está activa'}.${expiry}${asksDebtBalance ? ` ${balance}` : ''}`;
     }
 
+    const asksTomorrow = /\bmanana\b/.test(normalizedCurrent.replace(/\b(en|por|de) la manana\b/g, ''));
+    if (asksTomorrow && mentionsGymHoursIntent(messageText) && mentionsGroupClassContext(messageText)
+        && !mentionsPaymentIntent(messageText) && !mentionsReservationIntent(messageText)) {
+        const { date, weekday } = tomorrowInLima(new Date());
+        const result = await runTool('get_available_classes', { date });
+        if (!Array.isArray(result?.classes)) return 'No pude consultar el horario de las clases de mañana.';
+        const slots = result.classes.map((item: any) => `${item.name || 'Clase grupal'}: ${formatClassTimeLabel(String(item.time || item.startTime || ''))}`);
+        return slots.length ? `Mañana, ${weekday}: ${slots.join('; ')}.` : `Mañana, ${weekday}, no hay clases grupales programadas.`;
+    }
     if (mentionsGymHoursIntent(messageText) && !mentionsGroupClassContext(messageText)) {
+        if (asksTomorrow) {
+            const { weekday, hours } = tomorrowInLima(new Date());
+            return `Mañana, ${weekday}, el gimnasio abre de ${hours}`;
+        }
         return `El gimnasio abre de lunes a viernes de 6:00 AM a 10:00 PM, sabados de 6:00 AM a 6:00 PM y domingos de 6:00 AM a 12:00 PM${clientFirstName ? `, ${clientFirstName}` : ''}.`;
     }
 
     if (mentionsVoucherIntent(messageText)) {
-        const voucherResult = await executeTool('send_payment_voucher', { phone });
+        const voucherResult = await runTool('send_payment_voucher', { phone });
         if (voucherResult?.voucher) {
             return voucherResult.voucher;
         }
@@ -1411,6 +1533,12 @@ export async function processMessage(db: any, phone: string, messageText: string
         return 'No pude generar tu voucher en este momento. Si acabas de pagar, espera un instante y vuelve a pedirmelo, por favor.';
     }
 
+    if (!mentionsMachineDayPass(messageText) && !mentionsGroupClassContext(messageText) &&
+        /\b(?:renovar|renovacion|renuevo|pagar (?:mi |la )?(?:membresia|mensualidad))\b/.test(normalizedCurrent) &&
+        !planMonths(normalizedCurrent) && !/\b(?:deuda|saldo|interdiario|no quiero renovar)\b/.test(normalizedCurrent)) {
+        const debt = Number(memberDoc?.docs[0]?.data()?.debt) || 0;
+        return debt > 0 ? `Primero regularicemos tu deuda de S/ ${debt.toFixed(2)}. ¿Prefieres tarjeta? ${offerYape}` : renewalQuestion;
+    }
     if (!mentionsMachineDayPass(messageText) && mentionsDebtPaymentIntent(messageText)) {
         if (!memberDoc || memberDoc.empty) {
             return 'Para generarte un link de deuda necesito ubicar tu registro primero. Escríbeme con el número que usaste al inscribirte o consulta en recepción, por favor.';
@@ -1422,14 +1550,14 @@ export async function processMessage(db: any, phone: string, messageText: string
             return `No tienes deuda pendiente${clientFirstName ? ` ${clientFirstName}` : ''}. Estás al día en MegaGym 😊`;
         }
 
-        const paymentLink = await executeTool('generate_payment_link', {
+        const paymentLink = await runTool('generate_payment_link', {
             phone,
             planName: 'Pago de deuda',
             paymentType: 'debt_payment'
         });
 
         if (paymentLink?.url) {
-            return `Listo${clientFirstName ? ` ${clientFirstName}` : ''}. Aqui tienes tu link para pagar tu deuda de S/ ${debt.toFixed(2)} por Culqi: ${paymentLink.url}`;
+            return `Listo${clientFirstName ? ` ${clientFirstName}` : ''}. Aqui tienes tu link para pagar tu deuda de S/ ${debt.toFixed(2)} por Culqi: ${paymentLink.url}\n\n${offerYape}`;
         }
 
         return 'Estoy teniendo un problema para generar el link de tu deuda en este momento. Intenta nuevamente en un instante, por favor.';
@@ -1442,8 +1570,8 @@ export async function processMessage(db: any, phone: string, messageText: string
                 return 'Tengo FULLBODY con LIZ PIA a las 8:30 AM y 8:00 PM 😊 ¿Cuál de esos horarios deseas para enviarte el link de S/ 6?';
             }
 
-            const requestedDate = normalizedCurrent.includes('hoy') ? getLimaTodayString() : '';
-            const availableClasses = await executeTool('get_available_classes', { date: requestedDate || undefined });
+            const requestedDate = asksTomorrow ? tomorrowInLima(new Date()).date : /\bhoy\b/.test(normalizedCurrent) ? getLimaTodayString() : '';
+            const availableClasses = await runTool('get_available_classes', { date: requestedDate || undefined });
             const classes = Array.isArray(availableClasses?.classes) ? availableClasses.classes : [];
             const selectedClass = classes.find((item: any) => String(item.time || '') === desiredTime);
 
@@ -1451,7 +1579,7 @@ export async function processMessage(db: any, phone: string, messageText: string
                 return 'No encontré ese horario disponible ahora mismo. Tengo FULLBODY con LIZ PIA a las 8:30 AM y 8:00 PM 💪 ¿Cuál deseas reservar?';
             }
 
-            const paymentLink = await executeTool('generate_payment_link', {
+            const paymentLink = await runTool('generate_payment_link', {
                 phone,
                 planName: `${selectedClass.name} ${selectedClass.time}`,
                 paymentType: 'class_booking',
@@ -1470,7 +1598,7 @@ export async function processMessage(db: any, phone: string, messageText: string
     }
 
     if (mentionsRoutine(messageText) || messages.some((message: any) => mentionsRoutine(message.content) || /rutinas-robert\.web\.app/i.test(String(message.content || '')))) {
-        routineContextResult = await executeTool('get_student_routine', { phone });
+        routineContextResult = await runTool('get_student_routine', { phone });
         // Remove previous assignment claims, not the client's reports/progress.
         for (const message of messages) {
             if (message.role === 'assistant' && (mentionsRoutine(message.content) || /rutinas-robert\.web\.app/i.test(String(message.content || '')))) {
@@ -1481,10 +1609,10 @@ export async function processMessage(db: any, phone: string, messageText: string
     messages.push({ role: 'user', content: messageText });
 
     // Detect first-time user (no previous messages in history)
-    const isFirstContact = historySnapshot.empty;
+    const isFirstContact = test ? messages.length === 1 : historySnapshot.empty;
 
     const profileQuestionInstruction = profileQuestion
-        ? `\n    PREGUNTA DE PERFIL PENDIENTE: Al final de tu respuesta (después de responder lo que el cliente pidió), añade esta pregunta de forma natural: "${profileQuestion}". Si el cliente responde, guarda con update_member_profile.`
+        ? `\n    DATO DE PERFIL OPCIONAL: "${profileQuestion}". Pregúntalo solo si es indispensable para resolver lo que el cliente acaba de pedir; nunca como cierre automático.`
         : '';
 
     const now = new Date();
@@ -1520,7 +1648,8 @@ export async function processMessage(db: any, phone: string, messageText: string
     - Clase libre de máquinas / pase por día:
         * Se paga presencialmente en recepción
         * NO generar link de pago para esto
-    - Métodos de Pago: Yape, Plin, Efectivo, Tarjeta de Crédito/Débito (vía link Culqi).
+    - Entrenamiento personalizado (NO dar horario general ni generar link de clase): ${personalTraining}
+    - Métodos de Pago: Yape directo, Plin, Efectivo, Tarjeta de Crédito/Débito (vía link Culqi).
 
     CONTEXTO ACTUAL:
     - Fecha/Hora actual: ${currentDay} ${currentDate}, ${currentTime} (hora de Lima, Perú).
@@ -1531,6 +1660,9 @@ export async function processMessage(db: any, phone: string, messageText: string
     - El historial, los resúmenes de voz y la última rutina reportada NO determinan la rutina vigente. Si hay rutina vigente, usa exclusivamente su título y enlace actuales; no recuperes meses ni enlaces del historial. Si la consulta falla o no hay acceso/asignación, no entregues una rutina anterior. Conserva el acompañamiento, registro de progreso y orientación de seguridad cuando el cliente reporte entrenamiento o dolor.
 
     TU MISIÓN:
+    - Mañana en Lima es ${tomorrowInLima(now).weekday} ${tomorrowInLima(now).date}; su horario regular es ${tomorrowInLima(now).hours} No confundas el horario del gimnasio con el de clases.
+    - Responde cada parte de la pregunta en el mismo turno. Usa frases breves y naturales; no añadas cierres repetitivos ni preguntas de relleno. Pide aclaración solo si es necesaria.
+    - Entrenador humano: remite al entrenador o a recepción; nunca ofrezcas un enlace de voz como sustituto. La voz es para solicitudes explícitas de hablar con Sofía o con el bot.
     1. Si te preguntan "¿Está abierto?" o sobre el horario, usa la hora actual (${currentTime}) y el día (${currentDay}) para responder con precisión.
     2. REGLAS DE SALUDO (Solo si el cliente inicia la charla con un saludo):
         - PRIMER CONTACTO (nunca ha hablado antes con el bot): Si es el primer mensaje del cliente, IGNORA todas las alertas de vencimiento y preséntate como Sofía de forma cálida y natural, como una amiga. NO ofrezcas un menú de opciones ni listes lo que puedes hacer. Simplemente saluda con energía y pregunta en qué le puedes ayudar. Ejemplo: "¡Hola${clientFirstName ? ` ${clientFirstName}` : ''}! 😊 Soy Sofía, tu asistente personal de MegaGym 💪 ¿En qué te puedo ayudar hoy?" El campo isFirstContact = ${isFirstContact}.
@@ -1542,8 +1674,10 @@ export async function processMessage(db: any, phone: string, messageText: string
        - daysOverdue >= 1: MEMBRESÍA VENCIDA. Sigue respondiendo con normalidad sobre horarios, precios, ubicación, pagos, vouchers, estado de membresía, renovación y preguntas generales. NO entregues rutinas, dietas ni asesoría personalizada por voz hasta que renueve. Si pide uno de esos beneficios, explícale con calidez que su membresía venció y ofrécele ayuda para renovar.
        - Los comprobantes y el historial de pagos siguen disponibles aunque la membresía esté vencida; son información financiera del cliente, no beneficios de entrenamiento.
     5. REGLAS DE COBRO:
+       - Para toda renovación o pago de deuda ofrece siempre «Pagar con Yape directo» además del enlace Culqi. Para Yape normal o directo NO uses generate_payment_link, no inventes ni repitas números o titulares del historial, nunca derives a recepción para pedir el número. Pide escribir «Pagar con Yape directo» para consultar los datos vigentes. Solo se solicita código de operación o captura, nunca claves; se revisa manualmente y NO se confirma el pago por chat.
+       - Las siguientes instrucciones de enlaces para deuda o membresía aplican a Culqi, no a Yape directo.
        - Si el cliente quiere pagar su deuda, saldo pendiente o monto que debe, usa generate_payment_link con paymentType='debt_payment'. No lo renueves con ese link; ese link solo cancela o reduce deuda.
-       - Si el cliente quiere pagar o renovar su membresía, usa generate_payment_link con paymentType='membership'.
+       - Para renovar sin plan elegido, pregunta primero «${renewalQuestion}». Nunca asumas un mes ni generes el enlace antes de que elija. Para Culqi, usa generate_payment_link con paymentType='membership' y el plan elegido.
        - Si el cliente quiere reservar o pagar una clase grupal (aeróbicos, clase grupal, FULLBODY), usa get_available_classes para ofrecer solo los horarios reales. Primero haz que elija uno. Luego usa generate_payment_link con paymentType='class_booking', classId y bookingDate. Explica que la reserva queda confirmada cuando Culqi apruebe el pago de S/ 6.
        - NO uses book_class directamente para una clase grupal pagada. La reserva se confirma después del pago.
        - Si el cliente pide clase libre, pase diario, usar máquinas por un día o gimnasio por día, NO generes link. Indica que ese pago se realiza personalmente en recepción.
@@ -1584,7 +1718,9 @@ export async function processMessage(db: any, phone: string, messageText: string
     if (responseMessage.tool_calls) {
         const toolMessages: any[] = [...messages, responseMessage];
         let directToolReply = '';
+        const outcomes: string[] = [];
         for (const toolCall of responseMessage.tool_calls) {
+            directToolReply = '';
             const toolArgs = JSON.parse(toolCall.function.arguments || '{}');
             // Identity is supplied by the backend, never by model-generated arguments.
             if (['get_student_routine', 'get_student_diet'].includes(toolCall.function.name)) toolArgs.phone = phone;
@@ -1596,13 +1732,14 @@ export async function processMessage(db: any, phone: string, messageText: string
                         error: 'No generar link de clase: el mensaje actual no pidio reservar o pagar clase grupal.'
                     })
                 });
+                outcomes.push('No generé un enlace de clase porque el mensaje no solicitaba reservar ni pagar una clase grupal.');
                 continue;
             }
             if (toolCall.function.name === 'generate_payment_link' && toolArgs.paymentType === 'class_booking') {
                 const desiredTimeFromContext = findDesiredTimeFromContext(messageText, historyTexts);
                 if (desiredTimeFromContext) {
-                    const requestedDate = normalizedCurrent.includes('hoy') ? getLimaTodayString() : '';
-                    const availableClasses = await executeTool('get_available_classes', { date: requestedDate || undefined });
+                    const requestedDate = asksTomorrow ? tomorrowInLima(new Date()).date : /\bhoy\b/.test(normalizedCurrent) ? getLimaTodayString() : '';
+                    const availableClasses = await runTool('get_available_classes', { date: requestedDate || undefined });
                     const classes = Array.isArray(availableClasses?.classes) ? availableClasses.classes : [];
                     const selectedClass = classes.find((item: any) => String(item.time || '') === desiredTimeFromContext);
                     if (selectedClass) {
@@ -1613,8 +1750,8 @@ export async function processMessage(db: any, phone: string, messageText: string
                     }
                 }
             }
-            const functionResult = await executeTool(toolCall.function.name, toolArgs);
-            console.log(`🛠️ Tool [${toolCall.function.name}] result:`, JSON.stringify(functionResult));
+            const functionResult = await runTool(toolCall.function.name, toolArgs);
+            if (!test) console.log(`🛠️ Tool [${toolCall.function.name}] result:`, JSON.stringify(functionResult));
             if (toolCall.function.name === 'generate_payment_link' && functionResult?.url) {
                 const resolvedPaymentType = functionResult.paymentType || toolArgs.paymentType;
                 if (resolvedPaymentType === 'class_booking') {
@@ -1622,9 +1759,9 @@ export async function processMessage(db: any, phone: string, messageText: string
                     directToolReply = `¡De una${clientFirstName ? `, ${clientFirstName}` : ''}! 🙌 Te separo la clase grupal${scheduleLabel ? ` de las ${scheduleLabel}` : ''}. Tu cupo se confirma apenas Culqi apruebe los S/ 6; puedes pagar por Yape o tarjeta 👇\n\n${functionResult.url}\n\n¡A darle con todo! 💪`;
                 } else if (resolvedPaymentType === 'debt_payment') {
                     const debt = memberDoc && !memberDoc.empty ? Math.max(0, Number(memberDoc.docs[0].data().debt) || 0) : 0;
-                    directToolReply = `¡Listo${clientFirstName ? `, ${clientFirstName}` : ''}! 😊 Aquí está tu enlace para dejar al día tu saldo${debt > 0 ? ` de S/ ${debt.toFixed(2)}` : ''} 👇\n\n${functionResult.url}\n\nApenas Culqi confirme el pago, quedará registrado.`;
+                    directToolReply = `¡Listo${clientFirstName ? `, ${clientFirstName}` : ''}! 😊 Aquí está tu enlace para dejar al día tu saldo${debt > 0 ? ` de S/ ${debt.toFixed(2)}` : ''} 👇\n\n${functionResult.url}\n\nApenas Culqi confirme el pago, quedará registrado.\n\n${offerYape}`;
                 } else {
-                    directToolReply = `¡De una${clientFirstName ? `, ${clientFirstName}` : ''}! 🔥 Te dejo tu enlace para renovar la membresía y seguir con el ritmo 👇\n\n${functionResult.url}\n\nApenas Culqi confirme el pago, tu renovación quedará registrada. ¡No te rajes! 💪`;
+                    directToolReply = `¡De una${clientFirstName ? `, ${clientFirstName}` : ''}! 🔥 Te dejo tu enlace para renovar la membresía y seguir con el ritmo 👇\n\n${functionResult.url}\n\nApenas Culqi confirme el pago, tu renovación quedará registrada.\n\n${offerYape}`;
                 }
             } else if (toolCall.function.name === 'send_payment_voucher' && functionResult?.voucher) {
                 directToolReply = functionResult.voucher;
@@ -1632,10 +1769,14 @@ export async function processMessage(db: any, phone: string, messageText: string
                 directToolReply = functionResult.payments.join('\n\n');
             } else if (toolCall.function.name === 'get_student_routine') {
                 // Fail closed for missing membership/assignment and read errors as well.
-                return formatCurrentRoutineReply(functionResult);
+                directToolReply = formatCurrentRoutineReply(functionResult);
+            } else if (toolCall.function.name === 'update_member_profile' && functionResult?.success) {
+                directToolReply = test ? 'Simulé la actualización de tu perfil. No se guardaron cambios reales.' : 'Actualicé tu perfil.';
             } else if (toolCall.function.name === 'get_student_diet' && functionResult?.reason === 'membership_inactive') {
                 directToolReply = `${clientFirstName ? `${clientFirstName}, ` : ''}${functionResult.message} Si quieres, te ayudo a renovar ahora mismo. 💪`;
             }
+            if (directToolReply) outcomes.push(directToolReply);
+            else if (functionResult?.error) outcomes.push(`No pude completar ${toolCall.function.name.replace(/_/g, ' ')}: ${functionResult.error}`);
             toolMessages.push({
                 tool_call_id: toolCall.id,
                 role: 'tool',
@@ -1643,8 +1784,8 @@ export async function processMessage(db: any, phone: string, messageText: string
             });
         }
 
-        if (directToolReply) {
-            return directToolReply;
+        if (outcomes.length && outcomes.length === responseMessage.tool_calls.length) {
+            return outcomes.join('\n\n');
         }
 
         const secondResponse = await openai.chat.completions.create({

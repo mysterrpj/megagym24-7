@@ -9,6 +9,7 @@ import { collection, query, orderBy, onSnapshot, doc, getDoc, updateDoc, deleteD
 import { httpsCallable } from 'firebase/functions';
 import { db, functions } from '@/lib/firebase';
 import { NewInvoiceDialog } from '@/components/dashboard/NewInvoiceDialog';
+import { DirectYapeReview } from '@/components/dashboard/DirectYapeReview';
 import { canCombineReceipts, formatCombinedReceipt, formatPaymentReceipt, receiptFromPayment, paymentDate, paymentDateValue, receiptDate, type ReceiptSnapshot } from '../../../functions/src/utils/paymentReceipt';
 
 interface Transaction {
@@ -366,6 +367,8 @@ export function PaymentsPage() {
                     </Button>
                 </div>
             </div>
+
+            <DirectYapeReview />
 
             {/* Compact mobile payments view */}
             <div className="flex min-h-0 flex-1 flex-col gap-2 md:hidden">

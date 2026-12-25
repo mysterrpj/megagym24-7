@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Building2, Save, Clock, Phone, Mail, MessageSquare, Mic } from 'lucide-react';
 import { doc, getDoc, setDoc, collection, writeBatch, serverTimestamp } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { DirectYapeSettings } from '@/components/dashboard/DirectYapeSettings';
 
 export function SettingsPage() {
     const [config, setConfig] = useState({
@@ -16,7 +17,7 @@ export function SettingsPage() {
         whatsappNumber: '',
         timezone: 'America/Lima',
         openTime: '06:00',
-        closeTime: '23:00'
+        closeTime: '22:00'
     });
     const [loading, setLoading] = useState(false);
 
@@ -77,7 +78,8 @@ export function SettingsPage() {
             const docRef = doc(db, 'config', 'gym');
             const docSnap = await getDoc(docRef);
             if (docSnap.exists()) {
-                setConfig(docSnap.data() as any);
+                const saved = docSnap.data();
+                setConfig(previous => ({ ...previous, ...saved, closeTime: !saved.closeTime || saved.closeTime === '23:00' ? '22:00' : saved.closeTime }));
             }
         };
         loadConfig();
@@ -200,6 +202,8 @@ export function SettingsPage() {
                     </div>
                 </CardContent>
             </Card>
+
+            <DirectYapeSettings />
 
             <Card className="bg-neutral-900 border-neutral-800">
                 <CardHeader>

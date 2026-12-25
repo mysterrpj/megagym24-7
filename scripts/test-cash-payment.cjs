@@ -8,7 +8,7 @@ const path = require('node:path');
 const ts = require('typescript');
 
 const source = ts.createSourceFile('MembersPage.tsx', fs.readFileSync(path.join(__dirname, '../src/pages/dashboard/MembersPage.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const names = new Set(['PLAN_OPTIONS', 'formatLocalDateInput', 'parseLocalDateInput', 'normalizePlanName', 'getPlanOption', 'getPlanPrice', 'getPlanDays', 'getMemberFinancials', 'normalizeMembershipHistory', 'buildLegacyMembershipPeriod', 'getMembershipStatus', 'handleCashPayment']);
+const names = new Set(['PLAN_OPTIONS', 'PAYMENT_METHOD_LABELS', 'formatLocalDateInput', 'parseLocalDateInput', 'normalizePlanName', 'normalizePhone', 'normalizeDni', 'findDuplicateIdentity', 'getPlanOption', 'getPlanPrice', 'getPlanDays', 'getMemberFinancials', 'normalizeMembershipHistory', 'buildLegacyMembershipPeriod', 'getMembershipStatus', 'handleCashPayment', 'handleCreateOrUpdateMember']);
 const declarations = new Map();
 function visit(node) {
     if (ts.isVariableDeclaration(node) && names.has(node.name.getText(source))) {
@@ -29,7 +29,7 @@ const oldPeriod = {
     planPrice: 70, amountPaid: 50, debt: 20, status: 'active', payments: [], createdAt: '2026-10-21'
 };
 const baseMember = {
-    id: 'member-damaris', name: 'Damaris', plan: 'Plan Mensual', planPrice: 70,
+    id: 'member-damaris', name: 'Damaris', phone: '+51900000000', plan: 'Plan Mensual', planPrice: 70,
     amountPaid: 50, debt: 20, status: 'overdue', startDate: '2026-10-21',
     membershipHistory: [oldPeriod]
 };
@@ -42,6 +42,8 @@ async function runPayment(options = {}) {
     let sequence = 0;
     let commits = 0;
     const uiCalls = [];
+    const notifications = [];
+    const events = [];
     const env = {
         Date: FixtureDate, selectedMember, db: Object.freeze({ mock: true }),
         collection: (_db, name) => ({ collection: name }),
@@ -52,9 +54,23 @@ async function runPayment(options = {}) {
         writeBatch: () => ({
             update: (ref, value) => writes.push({ kind: 'member', ref, value }),
             set: (ref, value) => writes.push({ kind: 'payment', ref, value }),
-            commit: async () => { commits++; }
+            commit: async () => {
+                if (options.commitFails) throw new Error('Mock save failure');
+                commits++;
+                events.push('commit');
+            }
         }),
-        alert: message => alerts.push(message),
+        notifySavedPaymentVoucher: async (phone, receipts) => {
+            assert.equal(commits, 1, 'voucher notification is strictly post-commit');
+            notifications.push({ phone, receipts });
+            events.push('notify');
+            if (options.notifyThrows) throw new Error('Mock unexpected notification failure');
+            return options.notifyResult || (receipts.length
+                ? { status: 'sent', message: 'Pago registrado y voucher enviado por WhatsApp' }
+                : { status: 'skipped', message: 'Renovación registrada con deuda. No se generó voucher de pago.' });
+        },
+        console: { error: () => {} },
+        alert: message => { events.push('alert'); alerts.push(message); },
         setShowCashPaymentModal: value => uiCalls.push(['modal', value]),
         setCashPaymentStartsWithRenewal: value => uiCalls.push(['renewal', value]),
         setSelectedMember: value => uiCalls.push(['member', value])
@@ -67,7 +83,7 @@ async function runPayment(options = {}) {
     let error;
     try { await handler(options.amount ?? 90, 'efectivo', renewal, options.combined ?? true); }
     catch (caught) { error = caught; }
-    return { writes, alerts, commits, error, uiCalls,
+    return { writes, alerts, commits, error, uiCalls, notifications, events,
         payments: writes.filter(write => write.kind === 'payment').map(write => write.value),
         member: writes.find(write => write.kind === 'member')?.value };
 }
@@ -185,4 +201,177 @@ test('Prior snapshots/payment IDs survive normalization and new combined payment
     const result = await runPayment({ data: { ...baseMember, membershipHistory: [{ ...oldPeriod, payments: [prior] }] } });
     assert.equal(result.commits, 1);
     assert.deepEqual(result.member.membershipHistory[0].payments[0], prior);
+});
+
+for (const [name, amount, price] of [['Fiorela', 20, 70], ['Liz', 100, 150]]) {
+    test(`${name}: positive Pago sends the saved voucher exactly once after commit`, async () => {
+        const data = { ...baseMember, name, amountPaid: 0, debt: price, planPrice: price,
+            membershipHistory: [{ ...oldPeriod, planPrice: price, amountPaid: 0, debt: price }] };
+        const result = await runPayment({ data, renewal: false, combined: false, amount });
+        assert.equal(result.error, undefined);
+        assert.equal(result.commits, 1);
+        assert.equal(result.notifications.length, 1);
+        assert.equal(result.notifications[0].receipts.length, 1);
+        assert.equal(result.notifications[0].receipts[0].amount, amount);
+        assert.deepEqual(result.notifications[0].receipts[0], result.payments[0].receiptSnapshot);
+        assert.deepEqual(result.events, ['commit', 'notify', 'alert']);
+        assert.equal(result.alerts.at(-1), 'Pago registrado y voucher enviado por WhatsApp');
+        assert.deepEqual(result.uiCalls, [['modal', false], ['renewal', false], ['member', undefined]]);
+    });
+}
+test('combined payment passes both linked saved receipts to one notification operation', async () => {
+    const result = await runPayment();
+    assert.equal(result.notifications.length, 1);
+    assert.equal(result.notifications[0].receipts.length, 2);
+    assert.equal(result.notifications[0].receipts.reduce((sum, r) => sum + r.amount, 0), 90);
+    assert.equal(result.notifications[0].receipts[0].paymentGroupId, result.notifications[0].receipts[1].paymentGroupId);
+});
+test('zero renewal creates no payment or voucher and reports a debt-only registration', async () => {
+    const result = await runPayment({ amount: 0, combined: false, data: { ...baseMember, amountPaid: 70, debt: 0, membershipHistory: [] } });
+    assert.equal(result.commits, 1);
+    assert.equal(result.payments.length, 0);
+    assert.deepEqual(result.notifications[0].receipts, []);
+    assert.equal(result.alerts.at(-1), 'Renovación registrada con deuda. No se generó voucher de pago.');
+});
+for (const mode of ['failed-result', 'unexpected-throw']) {
+    test(`WhatsApp ${mode} never fails, retries or duplicates an already saved payment`, async () => {
+        const result = await runPayment({ amount: 20, renewal: false, combined: false,
+            ...(mode === 'failed-result' ? { notifyResult: { status: 'failed', message: 'Pago registrado. No se pudo confirmar el envío.' } } : { notifyThrows: true }) });
+        assert.equal(result.error, undefined);
+        assert.equal(result.commits, 1);
+        assert.equal(result.payments.length, 1);
+        assert.equal(result.notifications.length, 1);
+        assert.match(result.alerts.at(-1), /^Pago registrado\./);
+        assert.deepEqual(result.uiCalls, [['modal', false], ['renewal', false], ['member', undefined]]);
+    });
+}
+test('fresh stored phone is used instead of a stale selected member phone', async () => {
+    const result = await runPayment({ amount: 20, renewal: false, combined: false, selected: { ...baseMember, phone: '+51999999999' } });
+    assert.equal(result.notifications[0].phone, baseMember.phone);
+});
+test('save failure never sends a voucher or pretends payment was saved', async () => {
+    const result = await runPayment({ commitFails: true });
+    assert.ok(result.error);
+    assert.equal(result.commits, 0);
+    assert.equal(result.notifications.length, 0);
+    assert.equal(result.alerts.length, 0);
+    assert.equal(result.uiCalls.length, 0);
+});
+
+const createHandlerCode = ts.transpileModule(`${[...declarations.values()].join('\n')}\nreturn handleCreateOrUpdateMember;`, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+async function runInitialPayment(options = {}) {
+    const writes = [], notifications = [], alerts = [], vouchers = [];
+    let commits = 0, sequence = 0;
+    const env = {
+        Date: FixtureDate, modalMode: 'create', db: Object.freeze({ mock: true }),
+        collection: (_db, name) => ({ collection: name }),
+        doc: (...args) => args.length === 3 ? { id: args[2], collection: args[1] } : { id: `${String(++sequence).padStart(6, '0')}-new`, collection: args[0].collection },
+        getDocs: async () => ({ docs: [] }),
+        serverTimestamp: () => ({ mockServerTimestamp: true }),
+        writeBatch: () => ({
+            set: (ref, value) => writes.push({ ref, value }),
+            commit: async () => { if (options.commitFails) throw Error('Mock save failure'); commits++; }
+        }),
+        setRegistrationVoucher: value => vouchers.push(value),
+        notifySavedPaymentVoucher: async (phone, receipts) => {
+            assert.equal(commits, 1, 'initial voucher is post-commit');
+            notifications.push({ phone, receipts });
+            if (options.notifyThrows) throw Error('Mock notification failure');
+            return options.notifyResult || { status: 'sent', message: 'Pago registrado y voucher enviado por WhatsApp' };
+        },
+        alert: message => alerts.push(message),
+        console: { error: () => {} }
+    };
+    const handler = new Function(...Object.keys(env), createHandlerCode)(...Object.values(env));
+    const saved = await handler({ name: options.name || 'Fiorela', dni: '00000001', phone: '+51900000000', email: '',
+        plan: 'Plan Mensual', amountPaid: options.amount ?? 20, planPrice: 70, debt: 70 - (options.amount ?? 20),
+        status: 'active', paymentMethod: 'efectivo', joinDateStr: '2026-12-12', membershipStartDateStr: '2026-12-12', expirationDateStr: '2027-01-10' });
+    return { saved, writes, notifications, alerts, vouchers, commits };
+}
+test('initial positive membership payment sends the stored snapshot after commit', async () => {
+    const result = await runInitialPayment();
+    assert.equal(result.saved, true);
+    assert.equal(result.commits, 1);
+    assert.equal(result.notifications.length, 1);
+    assert.equal(result.notifications[0].receipts[0].amount, 20);
+    const payment = result.writes.find(write => write.ref.collection === 'payments');
+    assert.deepEqual(result.notifications[0].receipts[0], payment.value.receiptSnapshot);
+    assert.equal(result.alerts.at(-1), 'Pago registrado y voucher enviado por WhatsApp');
+});
+for (const mode of ['failed-result', 'unexpected-throw']) {
+    test(`initial WhatsApp ${mode} cannot turn a completed save into a retriable member creation`, async () => {
+        const result = await runInitialPayment(mode === 'failed-result'
+            ? { notifyResult: { status: 'failed', message: 'Pago registrado. No se pudo confirmar el envío.' } }
+            : { notifyThrows: true });
+        assert.equal(result.saved, true);
+        assert.equal(result.commits, 1);
+        assert.equal(result.writes.filter(write => write.ref.collection === 'payments').length, 1);
+        assert.equal(result.notifications.length, 1);
+        assert.match(result.alerts.at(-1), /^Pago registrado\./);
+        assert.equal(result.vouchers.length, 1);
+    });
+}
+test('initial zero payment saves only member and never sends a payment voucher', async () => {
+    const result = await runInitialPayment({ amount: 0 });
+    assert.equal(result.saved, true);
+    assert.equal(result.commits, 1);
+    assert.equal(result.writes.filter(write => write.ref.collection === 'payments').length, 0);
+    assert.equal(result.notifications.length, 0);
+});
+test('initial member batch failure sends nothing and reports unsaved state', async () => {
+    const result = await runInitialPayment({ commitFails: true });
+    assert.equal(result.saved, false);
+    assert.equal(result.commits, 0);
+    assert.equal(result.notifications.length, 0);
+});
+
+const financialsCode = ts.transpileModule(`${[...declarations.values()].join('\n')}\nreturn getMemberFinancials;`, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+const financials = new Function(financialsCode)();
+test('future plan projected onto member fields is counted once in reminder balance', () => {
+    const result = financials({ ...baseMember, plan: 'Plan Trimestral', planPrice: 150, amountPaid: 30, debt: 0,
+        membershipStartDateInput: '2026-12-20', futureDebtStartDate: '2026-12-20', futureDebtPlan: 'Plan Trimestral', futureDebt: 120 });
+    assert.equal(result.currentDebt, 0);
+    assert.equal(result.futureDebt, 120);
+    assert.equal(result.totalDebt, 120);
+});
+test('independent current debt20 plus future debt120 remains total140', () => {
+    const result = financials({ ...baseMember, membershipStartDateInput: '2026-10-21', futureDebtStartDate: '2026-12-20', futureDebtPlan: 'Plan Trimestral', futureDebt: 120 });
+    assert.equal(result.currentDebt, 20);
+    assert.equal(result.totalDebt, 140);
+});
+test('projected future plan still includes a separately stored old debt', () => {
+    const result = financials({ ...baseMember, plan: 'Plan Trimestral', planPrice: 150, amountPaid: 30, debt: 20,
+        membershipStartDateInput: '2026-12-20', futureDebtStartDate: '2026-12-20', futureDebtPlan: 'Plan Trimestral', futureDebt: 120 });
+    assert.equal(result.currentDebt, 20);
+    assert.equal(result.totalDebt, 140);
+});
+
+test('cash modal blocks double submit and closing while save/send is pending', async () => {
+    const component = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'CashPaymentModal');
+    assert.ok(component);
+    const componentCode = ts.transpileModule(`${[...declarations.values()].join('\n')}\n${component.getText(source)}\nreturn CashPaymentModal;`, { compilerOptions: { target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.React } }).outputText;
+    let submits = 0, closes = 0, release;
+    const pending = new Promise(resolve => { release = resolve; });
+    const env = {
+        Date: FixtureDate, React: { createElement: (type, props, ...children) => ({ type, props: { ...props, children } }) },
+        useState: value => [typeof value === 'function' ? value() : value, () => {}],
+        useRef: value => ({ current: value }), useEffect: () => {}, cn: () => '', alert: () => {},
+        Input: 'input', Button: 'button', X: 'icon', Loader2: 'icon', Banknote: 'icon'
+    };
+    const render = new Function(...Object.keys(env), componentCode)(...Object.values(env));
+    const tree = render({ member: baseMember, onClose: () => { closes++; }, onSubmit: async () => { submits++; await pending; } });
+    const nodes = [];
+    const walk = node => { if (Array.isArray(node)) return node.forEach(walk); if (!node || typeof node !== 'object') return; nodes.push(node); walk(node.props?.children); };
+    walk(tree);
+    const form = nodes.find(node => node.type === 'form');
+    const close = nodes.find(node => node.props?.['aria-label'] === 'Cerrar pago');
+    assert.ok(form); assert.ok(close);
+    const firstSubmit = form.props.onSubmit({ preventDefault() {} });
+    await form.props.onSubmit({ preventDefault() {} });
+    close.props.onClick();
+    assert.equal(submits, 1);
+    assert.equal(closes, 0);
+    release(); await firstSubmit;
+    close.props.onClick();
+    assert.equal(closes, 1);
 });

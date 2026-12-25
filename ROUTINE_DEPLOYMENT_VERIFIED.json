@@ -1,0 +1,12 @@
+{
+  "status": "ACTIVE",
+  "versionId": "138",
+  "exactSourceMatch": true,
+  "filesChecked": 69,
+  "criticalFiles": {
+    "src/bot/messageProcessor.ts": "3f4d98b8997c7ea5852787585f98af22e60b0c50da314660b797685380fa2028",
+    "src/bot/currentRoutine.ts": "a61e5853f4e85590a784a5fd696547f4c08291b81e08c2ffda0603b5f3c70358",
+    "lib/bot/messageProcessor.js": "65f1973777cc45e169e2bb21f9a09b8a3ce65d5a3bd4f9be580d029674805ff0",
+    "lib/bot/currentRoutine.js": "149eb29fa236e294996ae5c995935621271144532075649654f98a1205734bc1"
+  }
+}

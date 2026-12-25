@@ -4,6 +4,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { DirectYapeCheckout } from '@/components/DirectYapeCheckout';
+import { yapeMonths, type Months } from '@/lib/directYape';
 import { Loader2 } from 'lucide-react';
 
 declare global {
@@ -14,6 +16,40 @@ declare global {
 }
 
 export const PublicPaymentPage = () => {
+    const [searchParams, setSearchParams] = useSearchParams();
+    const months = yapeMonths(searchParams);
+    const hasOrder = Boolean(searchParams.get('orderId'));
+    const changeMethod = (direct: boolean) => {
+        const next = new URLSearchParams(searchParams);
+        if (direct) next.set('yape', '1');
+        else next.delete('yape');
+        setSearchParams(next, { replace: true });
+    };
+    if (searchParams.get('yape') === '1' && months !== null) {
+        return <DirectYapeCheckout key={searchParams.toString()} months={months} onBack={hasOrder ? () => changeMethod(false) : undefined} />;
+    }
+    if (!hasOrder && ['membership', 'debt_payment'].includes(searchParams.get('paymentType') || 'membership')) {
+        return <main className="min-h-screen bg-black text-white grid place-items-center p-4">
+            <section className="w-full max-w-md rounded-xl border border-zinc-800 bg-zinc-900 p-6 space-y-4">
+                <p className="font-black text-center"><span className="text-yellow-500">MEGA</span>GYM</p>
+                <h1 className="text-xl font-bold">Pagar con Yape directo</h1>
+                <p className="text-sm text-zinc-300">Elige tu plan o paga tu deuda. El gimnasio verificará el comprobante.</p>
+                {['1 Mes · S/ 70', '2 Meses · S/ 120', '3 Meses · S/ 150', 'Pago de deuda'].map((title, i) => (
+                    <Button key={title} className="w-full bg-purple-700 hover:bg-purple-600 text-white" onClick={() => {
+                        const next = new URLSearchParams(searchParams);
+                        next.set('yape', '1');
+                        next.set('months', String((i + 1) % 4));
+                        next.set('paymentType', i === 3 ? 'debt_payment' : 'membership');
+                        setSearchParams(next);
+                    }}>{title}</Button>
+                ))}
+            </section>
+        </main>;
+    }
+    return <CulqiCheckout key={searchParams.toString()} months={months} onYape={() => changeMethod(true)} />;
+};
+
+function CulqiCheckout({ months, onYape }: { months: Months | null; onYape: () => void }) {
     const [searchParams] = useSearchParams();
     const orderId = searchParams.get('orderId');
     const phone = searchParams.get('phone') || '';
@@ -194,6 +230,10 @@ export const PublicPaymentPage = () => {
                         </div>
                     </div>
 
+                    {months !== null && <Button disabled={processing} onClick={onYape} className="h-12 w-full bg-purple-700 font-bold text-white hover:bg-purple-600">
+                        Pagar con Yape directo
+                    </Button>}
+
                     <div className="space-y-2">
                         <Label htmlFor="email" className="text-zinc-400">Correo electronico</Label>
                         <Input
@@ -220,7 +260,7 @@ export const PublicPaymentPage = () => {
                         ) : processing ? (
                             <><Loader2 className="animate-spin mr-2 h-5 w-5" /> Procesando pago...</>
                         ) : (
-                            'PAGAR CON TARJETA / YAPE'
+                            'PAGAR CON CULQI'
                         )}
                     </Button>
 

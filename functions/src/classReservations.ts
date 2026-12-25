@@ -244,7 +244,7 @@ export function buildPublicClassSchedule(classes: Data[], bookings: Data[], now 
     days.forEach(day => day.classes.sort((a, b) => a.time.localeCompare(b.time) || a.name.localeCompare(b.name)));
     return { days };
 }
-function requireAdmin(context: Context) {
+export function requireAdmin(context: Context) {
     // Mirrors isAdmin() in firestore.rules: same allowlist, same trust model, so the panel
     // and the backend never disagree about who is an administrator. Do not require
     // email_verified here without first verifying these accounts in Firebase Auth,

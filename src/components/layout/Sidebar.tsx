@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 
 const sidebarItems = [
     { icon: MessageSquare, label: 'Mensajes', href: '/dashboard/messages' },
+    { icon: MessageSquare, label: 'Prueba de WhatsApp', href: '/dashboard/whatsapp-test' },
     { icon: Users, label: 'Miembros', href: '/dashboard/members' },
     { icon: CreditCard, label: 'Membresías', href: '/dashboard/memberships' },
     { icon: Calendar, label: 'Clases grupales', href: '/dashboard/classes' },

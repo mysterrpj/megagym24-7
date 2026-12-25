@@ -1,3 +1,5 @@
+import { asksPersonalTraining, personalTraining } from '../bot/directYapeChat';
+
 export async function processMessage(phone: string, messageText: string) {
     // Lazy imports (CommonJS style)
     const OpenAI = require('openai');
@@ -55,6 +57,12 @@ export async function processMessage(phone: string, messageText: string) {
             : (process.env.OPENAI_DEFAULT_CHAT_MODEL || 'gpt-4o-mini');
     };
 
+    if (asksPersonalTraining(normalizeText(messageText))) return personalTraining;
+    if (/\byape\w*\b/.test(normalizeText(messageText))) {
+        const bot = require('../bot/messageProcessor');
+        return bot.processMessage(db, phone, messageText);
+    }
+
     // 1. Get History
     const historySnapshot = await db.collection('messages')
         .where('phone', '==', phone)
@@ -88,9 +96,9 @@ export async function processMessage(phone: string, messageText: string) {
         - **3 Months:** S/ 150.
         - **Daily Class:** S/ 6.
     - **Payment:**
-        - If user says "Quiero pagar", "Pasame el link", or agrees to a plan: **Call the 'generate_payment_link' tool immediately.**
-        - Confirm the plan name and amount before generating.
-        - Once generated, show the link and say: "Here is your secure payment link. Once paid, your membership activates automatically! 🚀"
+        - For renewals or debt offer «Pagar con Yape directo» and Culqi. Never invent Yape details or refer to reception for the number. Direct Yape requires an operation code or screenshot for manual review, not automatic activation.
+        - Use generate_payment_link for Culqi only. Confirm plan and amount before generating.
+    **PERSONAL TRAINING:** ${personalTraining} Do not use general gym hours or class booking tools for this.
     
     **AEROBICS / GROUP CLASSES:**
     - **Schedule:** Mon-Fri at 8:30 AM and 8:00 PM.

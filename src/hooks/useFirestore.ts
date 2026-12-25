@@ -7,11 +7,16 @@ import { db } from '@/lib/firebase';
 export function useMembers() {
     const [members, setMembers] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
+    const [error, setError] = useState<Error | null>(null);
 
     useEffect(() => {
         const q = query(collection(db, 'members'), orderBy('name'));
         const unsubscribe = onSnapshot(q, (snapshot) => {
-            setMembers(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+            setMembers(snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id })));
+            setLoading(false);
+        }, (error) => {
+            setMembers([]);
+            setError(error);
             setLoading(false);
         });
         return () => unsubscribe();
@@ -20,7 +25,7 @@ export function useMembers() {
     const addMember = (data: any) => addDoc(collection(db, 'members'), data);
     const updateMember = (id: string, data: any) => updateDoc(doc(db, 'members', id), data);
 
-    return { members, loading, addMember, updateMember };
+    return { members, loading, error, addMember, updateMember };
 }
 
 export function useClasses() {

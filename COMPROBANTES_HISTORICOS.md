@@ -31,6 +31,19 @@ En **Renovar membresía**, cuando hay deuda anterior, se puede marcar explícita
 
 En la vista del comprobante de un movimiento vinculado, la opción **Resumen conjunto** muestra las dos aplicaciones y el importe recibido total, sin crear pagos. El bot también reconoce únicamente este vínculo explícito.
 
+## Envío automático desde el panel
+
+- **Miembros → Pago/Renovar**, altas con pago y **Pagos → Nuevo** intentan enviar el voucher por el bot después de que Firestore confirme el guardado. Utilizan `sendManualWhatsAppMessage`, que guarda el mismo texto en **Mensajes** tras aceptar el envío.
+- Una renovación con deuda y monto cero no intenta enviar un voucher de pago.
+- Un cobro combinado explícito envía un único resumen con las dos aplicaciones, no un tercer movimiento.
+- Se bloquea el doble clic y el cierre del formulario durante el guardado/envío. Un fallo de WhatsApp no vuelve a guardar el pago: se informa **Pago registrado**, se cierra el registro completado y se permite reenviar desde Pagos. No hay reintentos automáticos de envío; ante un fallo incierto, revisar Mensajes primero.
+- En **Pagos → Nuevo** se puede comprobar o ingresar el teléfono para el voucher, también para un cliente casual. Si falta, se conserva el pago y se avisa que no se pudo enviar.
+- No se reenvían automáticamente pagos anteriores al abrir una ficha, cargar el historial o publicar el cambio. Los casos BOL-IIKV3G (Fiorela, S/ 20) y BOL-BHE4JJ (Liz, S/ 100) se cubren con datos simulados, sin tocar esos pagos existentes.
+
+## Recordatorio manual por Bot
+
+En el detalle del miembro con deuda pendiente o estado **Vencido** aparece **Enviar recordatorio por Bot**. Abre una confirmación con destinatario y texto exacto, con saldo y/o vencimiento según corresponda. Abrir o cancelar no envía nada. Sólo **Confirmar envío** llama al flujo de WhatsApp y registra el mensaje; no crea ni modifica pagos. Se bloquean confirmaciones repetidas durante el envío. Los fallos se muestran en el modal y sólo permiten reintentar el mensaje, no el pago.
+
 ## Caso de comprobación ficticio
 
 Damaris entrega S/ 50.00: S/ 20.00 cancelan deuda anterior; S/ 30.00 abonan el plan trimestral de S/ 150.00. Quedan S/ 120.00. El plan conserva inicio 20/11/2026 y vencimiento 17/02/2027 aunque el pago sea del 12/12/2026. Referencias: BOL-CCEUDO y BOL-D9SAMJ.
@@ -39,10 +52,14 @@ Damaris entrega S/ 50.00: S/ 20.00 cancelan deuda anterior; S/ 30.00 abonan el p
 
 ```bash
 npm run test:receipts
+npm run test:dashboard-messages
 npm run build
 npm run test:receipts:mobile
+npm run test:dashboard-messages:mobile
 ```
 
 La prueba móvil requiere Playwright y Chromium disponibles; admite `PLAYWRIGHT_MODULE` y `CHROMIUM_PATH`. Utiliza el CSS compilado y las clases reales del historial en una página aislada, a 320, 375 y 390 px. Bloquea todas las solicitudes de red y verifica saltos, contenido y ausencia de desbordamiento, incluso con referencias muy largas. No es una prueba integral contra Firebase.
+
+La prueba de recordatorios [test-member-reminder.cjs](<scripts/test-member-reminder.cjs>) ejecuta el componente y los handlers reales con hooks/JSX simulados; comprueba cancelación, confirmación, fallos, doble clic, cambios de ficha durante la vista previa y saldo futuro sin duplicarlo. La prueba móvil [test-dashboard-messages-mobile.cjs](<scripts/test-dashboard-messages-mobile.cjs>) monta el componente real con React en Chromium aislado, bloquea la red y simula únicamente el adaptador de envío; verifica el modal a 320/375/390 px, cancelación sin envío y confirmación con texto exacto.
 
 Las pruebas de recibos son puras o usan SDK simulados. No inicializan un proyecto real, no alteran pagos, no envían WhatsApp y no despliegan. El script móvil está en [test-payment-receipts-mobile.cjs](<scripts/test-payment-receipts-mobile.cjs>).

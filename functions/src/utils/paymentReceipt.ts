@@ -142,7 +142,7 @@ function membershipLines(r: ReceiptSnapshot): string[] {
         `Saldo pendiente: ${known(r.remainingBalance) ? money(r.remainingBalance) : 'No registrado para este movimiento'}`];
 }
 function application(r: ReceiptSnapshot): string[] {
-    if (r.kind === 'debt') return [`• Deuda anterior: ${money(r.amount)}`,
+    if (r.kind === 'debt') return [`• ${known(r.remainingBalance) && r.remainingBalance > 0 ? 'Abono a deuda' : 'Deuda anterior'}: ${money(r.amount)}`,
         r.remainingBalance === 0 ? '  Saldo anterior cancelado.' : `  Saldo restante: ${known(r.remainingBalance) ? money(r.remainingBalance) : 'No registrado para este movimiento'}`];
     if (r.kind === 'membership') return [`• ${r.remainingBalance === 0 ? 'Pago del plan' : 'Abono al nuevo plan'}: ${money(r.amount)}`];
     return [`• ${r.concept}: ${money(r.amount)}`, `Saldo restante: ${known(r.remainingBalance) ? money(r.remainingBalance) : 'No registrado para este movimiento'}`];

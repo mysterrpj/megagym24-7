@@ -46,7 +46,7 @@ function identityName(value: any): string {
     return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
 }
 
-export async function loadCurrentRoutine(db: any, phone: string, memberPhone?: string, memberId?: string, memberName?: string) {
+export async function loadCurrentRoutine(db: any, phone: string, memberPhone?: string, memberId?: string, memberName?: string, includePayload = false) {
     const formats = new Set(routinePhoneFormats(phone));
     if (memberPhone) {
         const memberFormats = routinePhoneFormats(memberPhone);
@@ -91,7 +91,8 @@ export async function loadCurrentRoutine(db: any, phone: string, memberPhone?: s
             if (!await belongsToMember(data.studentId)) continue;
             byId.set(doc.id, {
                 assignmentId: doc.id, title: data.routineTitle, url: data.routineUrl.trim(),
-                createdAt: data.createdAt, status: data.status
+                createdAt: data.createdAt, status: data.status,
+                ...(includePayload ? { payload: data.payload ?? null } : {})
             });
         }
     }

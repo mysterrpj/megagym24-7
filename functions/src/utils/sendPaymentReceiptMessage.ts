@@ -1,5 +1,5 @@
 /** Queue the exact receipt text, then record that same text in the conversation. */
-export async function sendPaymentReceiptMessage(db: any, twilio: any, phone: string, content: string, paymentReference?: string, source: 'payment_receipt' | 'personal_training_confirmation' = 'payment_receipt') {
+export async function sendPaymentReceiptMessage(db: any, twilio: any, phone: string, content: string, paymentReference?: string, source: 'payment_receipt' | 'personal_training_confirmation' | 'direct_yape_rejection' = 'payment_receipt') {
     const raw = String(phone || '').trim().replace(/^whatsapp:/i, '');
     const digits = raw.replace(/\D/g, '');
     const normalizedPhone = digits.length === 9 ? `+51${digits}`

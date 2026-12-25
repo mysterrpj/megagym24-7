@@ -1,0 +1,348 @@
+{
+  "project": "fit-ia-megagym",
+  "readOnly": true,
+  "checkedAt": "2026-12-14T00:47:16.441Z",
+  "replacementGroupId": "ZDV54YW8",
+  "readRequests": 658,
+  "sevenStudentsVerified": true,
+  "results": [
+    {
+      "name": "Robert Pichihua Julca",
+      "memberId": "bfHeTWzpqwdeJspYfdJL",
+      "membership": "active",
+      "assignmentId": "IVDOTvaJdcLKiqQHv7Oo",
+      "title": "Mes 6 — Series Gigantes (4 días)",
+      "url": "https://rutinas-robert.web.app/?id=JJ59NYVP",
+      "activeAssignmentsByStudentId": 1,
+      "assignments": [
+        {
+          "id": "G2cnjpMIcGNRq9o8tZZ2",
+          "status": "inactive",
+          "title": "Mes 2 — Biseries + Tempo (4 días)",
+          "url": "https://rutinas-robert.web.app/?id=MES2BISER",
+          "createdAt": "2026-08-17T04:57:43.945Z"
+        },
+        {
+          "id": "IVDOTvaJdcLKiqQHv7Oo",
+          "status": "active",
+          "title": "Mes 6 — Series Gigantes (4 días)",
+          "url": "https://rutinas-robert.web.app/?id=JJ59NYVP",
+          "createdAt": "2026-12-13T22:01:27.747Z"
+        },
+        {
+          "id": "ioM1tKAHEXt8cMhXC8kk",
+          "status": "inactive",
+          "title": "FST-7 (rutina mes 5)",
+          "url": "https://rutinas-robert.web.app/?id=GU92GPNJ",
+          "createdAt": "2026-11-23T21:35:19.291Z"
+        }
+      ],
+      "expectedUrlMatches": true,
+      "toolFound": true,
+      "toolReason": null,
+      "routeUsesCurrentAssignment": true,
+      "reply": "💪 Tu rutina vigente es *Mes 6 — Series Gigantes (4 días)*.\n\nMírala aquí 👇\nhttps://rutinas-robert.web.app/?id=JJ59NYVP"
+    },
+    {
+      "name": "Lisset mayor huaylinos",
+      "memberId": "K4q34O7OZuI8wjUEcKMu",
+      "membership": "active",
+      "assignmentId": "4puG0nftZllhhGZ8LGMC",
+      "title": "Mes 6 — Series Gigantes (4 días)",
+      "url": "https://rutinas-robert.web.app/?id=JJ59NYVP",
+      "activeAssignmentsByStudentId": 1,
+      "assignments": [
+        {
+          "id": "4puG0nftZllhhGZ8LGMC",
+          "status": "active",
+          "title": "Mes 6 — Series Gigantes (4 días)",
+          "url": "https://rutinas-robert.web.app/?id=JJ59NYVP",
+          "createdAt": "2026-12-13T21:54:55.779Z"
+        }
+      ],
+      "expectedUrlMatches": true,
+      "toolFound": true,
+      "toolReason": null,
+      "routeUsesCurrentAssignment": true,
+      "reply": "💪 Tu rutina vigente es *Mes 6 — Series Gigantes (4 días)*.\n\nMírala aquí 👇\nhttps://rutinas-robert.web.app/?id=JJ59NYVP"
+    },
+    {
+      "name": "Gladys mariluz medina molina",
+      "memberId": "gCHCYvjdaLFzQDMpaCgN",
+      "membership": "active",
+      "assignmentId": "8MofZRUN72Q2e69V1e4i",
+      "title": "Mes 6 — Series Gigantes (4 días)",
+      "url": "https://rutinas-robert.web.app/?id=JJ59NYVP",
+      "activeAssignmentsByStudentId": 1,
+      "assignments": [
+        {
+          "id": "0z76O97lOSlM7unS1pYG",
+          "status": "inactive",
+          "title": "Mes 3 — Triseries con Rest-Pause (Intensidad)",
+          "url": "https://rutinas-robert.web.app/?id=D2263BMD",
+          "createdAt": "2026-09-07T12:26:08.844Z"
+        },
+        {
+          "id": "3AVvA3xbMokPzsgvyapH",
+          "status": "inactive",
+          "title": "Mes 2 — Biseries + Tempo (4 días)",
+          "url": "https://rutinas-robert.web.app/?id=MES2BISER",
+          "createdAt": "2026-08-17T04:57:43.706Z"
+        },
+        {
+          "id": "8MofZRUN72Q2e69V1e4i",
+          "status": "active",
+          "title": "Mes 6 — Series Gigantes (4 días)",
+          "url": "https://rutinas-robert.web.app/?id=JJ59NYVP",
+          "createdAt": "2026-12-13T21:54:55.779Z"
+        },
+        {
+          "id": "gMNaRzhJVTNdH2NT8wNH",
+          "status": "inactive",
+          "title": "FST-7 (rutina mes 5)",
+          "url": "https://rutinas-robert.web.app/?id=GU92GPNJ",
+          "createdAt": "2026-11-23T21:26:54.327Z"
+        }
+      ],
+      "expectedUrlMatches": true,
+      "toolFound": true,
+      "toolReason": null,
+      "routeUsesCurrentAssignment": true,
+      "reply": "💪 Tu rutina vigente es *Mes 6 — Series Gigantes (4 días)*.\n\nMírala aquí 👇\nhttps://rutinas-robert.web.app/?id=JJ59NYVP"
+    },
+    {
+      "name": "liz nonalaya gonzales",
+      "memberId": "vqO2iCWCQxHFzyRDOULx",
+      "membership": "active",
+      "assignmentId": "Mwb2ZEA6ClnDtbiphsQr",
+      "title": "Mes 6 — Series Gigantes (4 días)",
+      "url": "https://rutinas-robert.web.app/?id=JJ59NYVP",
+      "activeAssignmentsByStudentId": 1,
+      "assignments": [
+        {
+          "id": "Mwb2ZEA6ClnDtbiphsQr",
+          "status": "active",
+          "title": "Mes 6 — Series Gigantes (4 días)",
+          "url": "https://rutinas-robert.web.app/?id=JJ59NYVP",
+          "createdAt": "2026-12-13T21:54:55.779Z"
+        },
+        {
+          "id": "kkUDf11U9y4aXk2Xefzs",
+          "status": "inactive",
+          "title": "FST-7 (rutina mes 5)",
+          "url": "https://rutinas-robert.web.app/?id=GU92GPNJ",
+          "createdAt": "2026-11-23T21:26:54.327Z"
+        },
+        {
+          "id": "twsQDXJc2UGOIFEs8MvA",
+          "status": "inactive",
+          "title": "Mes 3 — Triseries con Rest-Pause (Intensidad)",
+          "url": "https://rutinas-robert.web.app/?id=D2263BMD",
+          "createdAt": "2026-09-07T12:26:08.946Z"
+        },
+        {
+          "id": "wX6zWoQu21IV3YhPetN8",
+          "status": "inactive",
+          "title": "Mes 2 — Biseries + Tempo (4 días)",
+          "url": "https://rutinas-robert.web.app/?id=MES2BISER",
+          "createdAt": "2026-08-17T04:57:43.838Z"
+        }
+      ],
+      "expectedUrlMatches": true,
+      "toolFound": true,
+      "toolReason": null,
+      "routeUsesCurrentAssignment": true,
+      "reply": "💪 Tu rutina vigente es *Mes 6 — Series Gigantes (4 días)*.\n\nMírala aquí 👇\nhttps://rutinas-robert.web.app/?id=JJ59NYVP"
+    },
+    {
+      "name": "yesenia loli baron",
+      "memberId": "OcWdibGy52oVIkehsoFm",
+      "membership": "active",
+      "assignmentId": "f8vqUirJlgxYJvoRaKOH",
+      "title": "Mes 6 — Series Gigantes (4 días)",
+      "url": "https://rutinas-robert.web.app/?id=JJ59NYVP",
+      "activeAssignmentsByStudentId": 1,
+      "assignments": [
+        {
+          "id": "1ab4u6kK6rVYxP61en42",
+          "status": "inactive",
+          "title": "Entrenamiento de Cuádriceps Avanzado JUNIO 2026 - #2",
+          "url": "https://rutinas-robert.web.app/?id=GUMQAFQV",
+          "createdAt": "2026-06-08T12:29:53.441Z"
+        },
+        {
+          "id": "53Wc8ZvQP8ymrWAk9vHV",
+          "status": "inactive",
+          "title": "FST-7 (rutina mes 5)",
+          "url": "https://rutinas-robert.web.app/?id=GU92GPNJ",
+          "createdAt": "2026-11-23T21:26:54.327Z"
+        },
+        {
+          "id": "8Eybh45EcYLOgNG0YZ12",
+          "status": "inactive",
+          "title": "MESOCICLO GLÚTEOS - FEMORALES (4 SEMANAS)",
+          "url": "https://rutinas-robert.web.app/?id=F7AX92VR",
+          "createdAt": "2026-07-06T12:10:46.419Z"
+        },
+        {
+          "id": "RUE8NjmjiDzauDqIRFJW",
+          "status": "inactive",
+          "title": "Tracción Avanzado JUNIO 2026#",
+          "url": "https://rutinas-robert.web.app/?id=E9HB5UB5",
+          "createdAt": "2026-06-11T12:37:07.649Z"
+        },
+        {
+          "id": "VrM0y4lbvGVCShpBsFd7",
+          "status": "inactive",
+          "title": "GLÚTEOS Y FEMORALES AVANZADO-JUNIO 2026",
+          "url": "https://rutinas-robert.web.app/?id=2KDXKKN4",
+          "createdAt": "2026-06-08T12:34:07.907Z"
+        },
+        {
+          "id": "f8vqUirJlgxYJvoRaKOH",
+          "status": "active",
+          "title": "Mes 6 — Series Gigantes (4 días)",
+          "url": "https://rutinas-robert.web.app/?id=JJ59NYVP",
+          "createdAt": "2026-12-13T21:54:55.779Z"
+        },
+        {
+          "id": "rjt5icWPT3ZXomGAMUHx",
+          "status": "inactive",
+          "title": "Mesociclo Cuádriceps: Hipertrofia Avanzada-agosto 2026",
+          "url": "https://rutinas-robert.web.app/?id=JVDFNHB9",
+          "createdAt": "2026-07-06T11:50:59.344Z"
+        }
+      ],
+      "expectedUrlMatches": true,
+      "toolFound": true,
+      "toolReason": null,
+      "routeUsesCurrentAssignment": true,
+      "reply": "💪 Tu rutina vigente es *Mes 6 — Series Gigantes (4 días)*.\n\nMírala aquí 👇\nhttps://rutinas-robert.web.app/?id=JJ59NYVP"
+    },
+    {
+      "name": "maribel gorpa",
+      "memberId": "M5YeoayY3RpjMkLcHiwF",
+      "membership": "active",
+      "assignmentId": "k78hkm0uTLClgFr7Dxz9",
+      "title": "Mes 6 — Series Gigantes (4 días)",
+      "url": "https://rutinas-robert.web.app/?id=JJ59NYVP",
+      "activeAssignmentsByStudentId": 1,
+      "assignments": [
+        {
+          "id": "9CS2GW4uCnWWOC3ErjYc",
+          "status": "inactive",
+          "title": "FST-7 (rutina mes 5)",
+          "url": "https://rutinas-robert.web.app/?id=GU92GPNJ",
+          "createdAt": "2026-11-23T21:26:54.327Z"
+        },
+        {
+          "id": "YucrVC9kCdHJXLFEXS3e",
+          "status": "inactive",
+          "title": "Mes 3 — Triseries con Rest-Pause (Intensidad)",
+          "url": "https://rutinas-robert.web.app/?id=D2263BMD",
+          "createdAt": "2026-09-07T12:26:09.010Z"
+        },
+        {
+          "id": "fkeb9n4zbLPmSjLQvaGC",
+          "status": "inactive",
+          "title": "Mes 2 — Biseries + Tempo (4 días)",
+          "url": "https://rutinas-robert.web.app/?id=MES2BISER",
+          "createdAt": "2026-08-17T04:57:43.908Z"
+        },
+        {
+          "id": "k78hkm0uTLClgFr7Dxz9",
+          "status": "active",
+          "title": "Mes 6 — Series Gigantes (4 días)",
+          "url": "https://rutinas-robert.web.app/?id=JJ59NYVP",
+          "createdAt": "2026-12-13T21:54:55.779Z"
+        }
+      ],
+      "expectedUrlMatches": true,
+      "toolFound": true,
+      "toolReason": null,
+      "routeUsesCurrentAssignment": true,
+      "reply": "💪 Tu rutina vigente es *Mes 6 — Series Gigantes (4 días)*.\n\nMírala aquí 👇\nhttps://rutinas-robert.web.app/?id=JJ59NYVP"
+    },
+    {
+      "name": "damaris calderon azabamba",
+      "memberId": "CmvjlIdeabBPWzboKyuE",
+      "membership": "active",
+      "assignmentId": "lBvARkXYtmKOdP6Byuc8",
+      "title": "Mes 6 — Series Gigantes (4 días)",
+      "url": "https://rutinas-robert.web.app/?id=JJ59NYVP",
+      "activeAssignmentsByStudentId": 1,
+      "assignments": [
+        {
+          "id": "BDRWlXpuMhNUWM1WFLuQ",
+          "status": "inactive",
+          "title": "Mes 2 — Biseries + Tempo (4 días)",
+          "url": "https://rutinas-robert.web.app/?id=MES2BISER",
+          "createdAt": "2026-08-17T04:57:43.482Z"
+        },
+        {
+          "id": "IwqT3K5gUQJHGEM08c5y",
+          "status": "inactive",
+          "title": "Mes 3 — Triseries con Rest-Pause (Intensidad)",
+          "url": "https://rutinas-robert.web.app/?id=D2263BMD",
+          "createdAt": "2026-09-07T12:26:08.736Z"
+        },
+        {
+          "id": "lBvARkXYtmKOdP6Byuc8",
+          "status": "active",
+          "title": "Mes 6 — Series Gigantes (4 días)",
+          "url": "https://rutinas-robert.web.app/?id=JJ59NYVP",
+          "createdAt": "2026-12-13T21:54:55.779Z"
+        }
+      ],
+      "expectedUrlMatches": true,
+      "toolFound": true,
+      "toolReason": null,
+      "routeUsesCurrentAssignment": true,
+      "reply": "💪 Tu rutina vigente es *Mes 6 — Series Gigantes (4 días)*.\n\nMírala aquí 👇\nhttps://rutinas-robert.web.app/?id=JJ59NYVP"
+    },
+    {
+      "name": "fiorela espinoza jesusi",
+      "memberId": "PReY71twyzJEkHriX5sp",
+      "membership": "active",
+      "assignmentId": "u3rjrk17vIzeHmZrzAKE",
+      "title": "Mes 6 — Series Gigantes (4 días)",
+      "url": "https://rutinas-robert.web.app/?id=JJ59NYVP",
+      "activeAssignmentsByStudentId": 1,
+      "assignments": [
+        {
+          "id": "AnHFzYI5nhSJH8sTyyaV",
+          "status": "inactive",
+          "title": "FST-7 (rutina mes 5)",
+          "url": "https://rutinas-robert.web.app/?id=GU92GPNJ",
+          "createdAt": "2026-11-23T21:26:54.327Z"
+        },
+        {
+          "id": "cx18E5Vt5ehF8kcfcsah",
+          "status": "inactive",
+          "title": "Mes 3 — Triseries con Rest-Pause (Intensidad)",
+          "url": "https://rutinas-robert.web.app/?id=D2263BMD",
+          "createdAt": "2026-09-07T12:26:08.810Z"
+        },
+        {
+          "id": "u3rjrk17vIzeHmZrzAKE",
+          "status": "active",
+          "title": "Mes 6 — Series Gigantes (4 días)",
+          "url": "https://rutinas-robert.web.app/?id=JJ59NYVP",
+          "createdAt": "2026-12-13T21:54:55.779Z"
+        },
+        {
+          "id": "yDodfnWMMnDk1l14stGH",
+          "status": "inactive",
+          "title": "Mes 2 — Biseries + Tempo (4 días)",
+          "url": "https://rutinas-robert.web.app/?id=MES2BISER",
+          "createdAt": "2026-08-17T04:57:43.541Z"
+        }
+      ],
+      "expectedUrlMatches": true,
+      "toolFound": true,
+      "toolReason": null,
+      "routeUsesCurrentAssignment": true,
+      "reply": "💪 Tu rutina vigente es *Mes 6 — Series Gigantes (4 días)*.\n\nMírala aquí 👇\nhttps://rutinas-robert.web.app/?id=JJ59NYVP"
+    }
+  ]
+}

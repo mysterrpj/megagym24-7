@@ -65,7 +65,13 @@ export function MemberDashboard() {
                                                     });
 
                                                     if (res.data.orderId) {
-                                                        window.location.href = `/pagar?orderId=${res.data.orderId}`;
+                                                        const query = new URLSearchParams({
+                                                            orderId: res.data.orderId,
+                                                            plan: plan.name,
+                                                            amount: String(plan.price * 100),
+                                                            phone: user?.phoneNumber || ''
+                                                        });
+                                                        navigate(`/pagar?${query}`);
                                                     }
                                                 } catch (error) {
                                                     console.error("Payment Error:", error);
